@@ -1,0 +1,75 @@
+# Transcoder repo: transcoder/ (Python backend) + transcoder-dashboard/ (Next.js)
+# Note: git has no end-of-line comments, so every comment is on its own line.
+
+# ---------------------------------------------------------------------------
+# Secrets: never commit. The .env.example files are templates and stay tracked.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# Python backend (transcoder/)
+# ---------------------------------------------------------------------------
+# virtualenvs
+env/
+venv/
+.venv/
+
+# bytecode / tooling
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# runtime data written by the services:
+# job JSON from /add, its backup, ffmpeg FFREPORT logs, job/stream CSVs
+transcoder/json/
+transcoder/backup_json/
+transcoder/log/
+transcoder/*.csv
+# left over from the old code
+transcoder/process_count.txt
+
+# logs, including rotated ones (transcoding.log.1)
+*.log
+*.log.[0-9]*
+
+# Shaka Packager binaries: download per server
+packager-linux-*
+
+# ---------------------------------------------------------------------------
+# Next.js dashboard (transcoder-dashboard/)
+# ---------------------------------------------------------------------------
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.vercel/
+
+# ---------------------------------------------------------------------------
+# Video files (test clips, renditions) don't belong in git
+# ---------------------------------------------------------------------------
+*.mp4
+*.mov
+*.mkv
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,323 @@
+"""Dashboard API, mounted by server.py under /api/.
+
+    GET  /api/stats                       queue counts, limit, GPUs, system, services
+    GET  /api/jobs?group=&status=&q=&publisherID=&srv_id=&limit=&offset=
+    GET  /api/jobs/<entryid>              row + exact error + job settings + progress
+    GET  /api/jobs/<entryid>/logs?kind=ffmpeg|packager&file=&lines=
+    POST /api/jobs/<entryid>/retry        failed/done job -> status 0 (re-routed)
+
+If API_TOKEN is set, every call needs header X-API-Token: <token>.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from typing import Dict, Optional, Tuple
+from urllib.parse import parse_qs
+
+import config
+import db
+import diagnostics
+import jobqueue
+import media
+from job import job_json_path, load_raw
+from statuses import Status
+
+Response = Tuple[str, str, str]
+ENTRY_ID = re.compile(r"^[\w.\-]+$")
+
+GROUPS = {
+    "queued": (Status.NEW, Status.GPU_QUEUED, Status.CPU_QUEUED, Status.CATCHUP_QUEUED, Status.REPACK_QUEUED),
+    "running": (Status.GPU_RUNNING, Status.CPU_RUNNING, Status.CATCHUP_RUNNING, Status.REPACK_RUNNING),
+    "done": (Status.DONE,),
+    "failed": (Status.FAILED, Status.NOT_FOUND),
+}
+LIST_COLUMNS = ["entryid", "name", "publisherID", "srv_id", "status", "error", "stage", "worker",
+                "created_at", "started_at", "finished_at", "duration", "is_packing"]
+SERVICES = ["server.py", "file_alotter.py", "gpu_manager.py", "cpu_manager.py",
+            "repackager_manager.py", "catchup.py"]
+RETRYABLE = (Status.FAILED, Status.NOT_FOUND, Status.DONE)
+
+_duration_cache: Dict[str, float] = {}
+
+
+def _json(data, status: str = "200 OK") -> Response:
+    return status, "application/json", json.dumps(data, default=str)
+
+
+def _error(message: str, status: str = "400 Bad Request") -> Response:
+    return _json({"error": message}, status)
+
+
+def _query(environ) -> Dict[str, str]:
+    return {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).items()}
+
+
+def _authorized(environ) -> bool:
+    if not config.API_TOKEN:
+        return True
+    return environ.get("HTTP_X_API_TOKEN", "") == config.API_TOKEN
+
+
+# --- helpers ---------------------------------------------------------------------
+
+def _source_seconds(entryid: str) -> float:
+    if entryid not in _duration_cache:
+        try:
+            _duration_cache[entryid] = float(media.duration(load_raw(entryid)["video_url"]) or 0)
+        except Exception:
+            _duration_cache[entryid] = 0.0
+    return _duration_cache[entryid]
+
+
+def _with_progress(row: dict) -> dict:
+    if row.get("status") in (Status.GPU_RUNNING, Status.CPU_RUNNING) and row.get("stage") == "transcoding":
+        row["progress"] = diagnostics.progress(row["entryid"], _source_seconds(row["entryid"]))
+    return row
+
+
+def _int_status(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _rows(sql: str, args=(), columns=LIST_COLUMNS) -> list:
+    out = []
+    for r in db.fetch_all(sql, args):
+        row = dict(zip(columns, r))
+        row["status"] = _int_status(row.get("status"))
+        out.append(row)
+    return out
+
+
+def _gpus() -> list:
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+             "--format=csv,noheader,nounits"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    gpus = []
+    for line in out.decode(errors="replace").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 6:
+            continue
+        num = lambda v: float(v) if v.replace(".", "", 1).isdigit() else None
+        gpu = {"index": int(parts[0]), "name": parts[1], "util": num(parts[2]),
+               "mem_used": num(parts[3]), "mem_total": num(parts[4]), "temp": num(parts[5])}
+        try:
+            import gpu_monitor
+            usage = gpu_monitor._usage(gpu["index"])
+            if usage:
+                gpu["mem_util"], gpu["enc"], gpu["dec"] = usage
+        except Exception:
+            pass
+        gpus.append(gpu)
+    return gpus
+
+
+def _system() -> dict:
+    mem = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                key, value = line.split(":", 1)
+                mem[key] = int(value.split()[0]) * 1024
+    except OSError:
+        pass
+    disks = []
+    for path in config.DISK_PATHS:
+        try:
+            u = shutil.disk_usage(path)
+            disks.append({"path": path, "total": u.total, "used": u.used, "free": u.free})
+        except OSError:
+            pass
+    load = os.getloadavg() if hasattr(os, "getloadavg") else (0, 0, 0)
+    return {"cpus": os.cpu_count(), "load": [round(x, 2) for x in load],
+            "mem_total": mem.get("MemTotal"), "mem_available": mem.get("MemAvailable"), "disks": disks}
+
+
+def _services() -> list:
+    found = {name: [] for name in SERVICES}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                args = f.read().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if not args or "python" not in os.path.basename(args[0]):
+            continue
+        for name in SERVICES:
+            if any(os.path.basename(a) == name for a in args[1:3]):
+                found[name].append(int(pid))
+    return [{"name": n, "running": bool(p), "pids": p} for n, p in found.items()]
+
+
+# --- handlers ----------------------------------------------------------------------
+
+def stats(environ) -> Response:
+    counts = {_int_status(s): int(n) for s, n in db.fetch_all("SELECT status, COUNT(*) FROM query_mgr GROUP BY status")}
+    c = lambda *statuses: sum(counts.get(s, 0) for s in statuses)
+    totals = {}
+    for key, sql in (("completed", "SELECT COUNT(*) FROM query_completed"),
+                     ("failed", "SELECT COUNT(*) FROM query_failed"),
+                     ("seconds", "SELECT SUM(duration) FROM query_completed")):
+        try:
+            totals[key] = float(db.fetch_value(sql, default=0))
+        except Exception:
+            totals[key] = None
+    running = _rows("SELECT %s FROM query_mgr WHERE status IN (11, 21, 31, 41) ORDER BY started_at"
+                    % ", ".join(LIST_COLUMNS))
+    recent_failed = _rows("SELECT %s FROM query_mgr WHERE status IN (5, 404) ORDER BY created_at DESC LIMIT 8"
+                          % ", ".join(LIST_COLUMNS))
+    import encode
+    return _json({
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "counts": counts,
+        "groups": {g: c(*s) for g, s in GROUPS.items()},
+        "queues": {
+            "gpu": {"queued": c(10), "running": c(11), "max": config.GPU_JOBS_PER_GPU * len(config.GPUS)},
+            "cpu": {"queued": c(20), "running": c(21), "max": config.CPU_JOBS},
+            "catchup": {"queued": c(30), "running": c(31), "max": config.CATCHUP_JOBS},
+            "repack": {"queued": c(40), "running": c(41), "max": config.REPACK_JOBS},
+            "new": {"queued": c(0)},
+        },
+        "limit": {"max": config.MAX_TRANSCODE_FILES, "running": c(11, 21),
+                  "waiting": c(10, 20)},
+        "totals": totals,
+        "running": [_with_progress(r) for r in running],
+        "recent_failed": recent_failed,
+        "gpus": _gpus(),
+        "system": _system(),
+        "services": _services(),
+        "config": {"cpu_mode": encode.cpu_mode(), "cpu_preset": config.CPU_PRESET, "cpu_crf": config.CPU_CRF,
+                   "force_cpu": config.FORCE_CPU, "gpus": config.GPUS, "gpu_jobs_per_gpu": config.GPU_JOBS_PER_GPU,
+                   "gpu_usage_limit": config.GPU_USAGE_LIMIT, "cpu_jobs": config.CPU_JOBS},
+    })
+
+
+def jobs(environ) -> Response:
+    q = _query(environ)
+    where, args = [], []
+    if q.get("group") in GROUPS:
+        statuses = GROUPS[q["group"]]
+        where.append("status IN (%s)" % ", ".join(["%s"] * len(statuses)))
+        args += list(statuses)
+    if q.get("status", "").lstrip("-").isdigit():
+        where.append("status=%s")
+        args.append(int(q["status"]))
+    if q.get("q"):
+        where.append("(entryid LIKE %s OR name LIKE %s)")
+        args += ["%" + q["q"] + "%"] * 2
+    for param in ("publisherID", "srv_id", "worker", "error"):
+        if q.get(param):
+            where.append("%s=%%s" % param)
+            args.append(q[param])
+    limit = min(int(q["limit"]) if q.get("limit", "").isdigit() else 50, 500)
+    offset = int(q["offset"]) if q.get("offset", "").isdigit() else 0
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total = int(db.fetch_value("SELECT COUNT(*) FROM query_mgr" + clause, args, 0))
+    rows = _rows("SELECT %s FROM query_mgr%s ORDER BY created_at DESC LIMIT %%s OFFSET %%s"
+                 % (", ".join(LIST_COLUMNS), clause), args + [limit, offset])
+    return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_with_progress(r) for r in rows]})
+
+
+def _job_settings(entryid: str) -> Optional[dict]:
+    try:
+        data = load_raw(entryid)
+    except Exception:
+        return None
+    hls = (data.get("profile") or [{}])[0].get("hls", [])
+    drm = data.get("drm") or {}
+    return {
+        "video_url": data.get("video_url"), "dest_path": data.get("dest_path"),
+        "codec_name": data.get("codec_name"), "pix_fmt": data.get("pix_fmt"), "fps": data.get("fps"),
+        "ratio": data.get("ratio"), "resolution": "%sx%s" % (data.get("coded_width", "?"), data.get("coded_height", "?")),
+        "file_type": data.get("file_type"), "catchup": data.get("catchup", ""),
+        "is_drm": str(data.get("is_drm", "")) == "1", "drm_kid": drm.get("kid"),     # never expose the key
+        "subtitles": data.get("srtPath"), "audio_tracks": data.get("audioPath"),
+        "default_audio": data.get("audioDefualt"), "sprite": str(data.get("sprite_tag", "")) == "1",
+        "renditions": [{k: h.get(k) for k in ("vbr", "abr", "width", "height", "vprofile", "vlevel")} for h in hls],
+    }
+
+
+def job_detail(environ, entryid: str) -> Response:
+    columns = LIST_COLUMNS + ["error_detail", "sprite", "sprite_duration"]
+    rows = _rows("SELECT %s FROM query_mgr WHERE entryid=%%s" % ", ".join(columns), (entryid,), columns)
+    if not rows:
+        return _error("job %s not found" % entryid, "404 Not Found")
+    row = _with_progress(rows[0])
+    row["source_seconds"] = _source_seconds(entryid) or None
+    # Jobs that failed before error_detail existed: read the logs now
+    if not row.get("error_detail") and row["status"] in GROUPS["failed"]:
+        live = diagnostics.ffmpeg_error(entryid)
+        if row.get("error") == "PF" or not live:
+            live = (live + "\n\n" if live else "") + diagnostics.packager_error(entryid)
+        row["error_detail"] = live.strip() or None
+        row["error_detail_source"] = "logs"
+    if row.get("error_detail"):
+        row["error_detail"] = diagnostics.mask_secrets(row["error_detail"])
+    logs = [{"kind": "ffmpeg", "file": p.name, "size": p.stat().st_size} for p in diagnostics.ffmpeg_logs(entryid)]
+    pk = diagnostics.packager_log(entryid)
+    if pk.exists():
+        logs.append({"kind": "packager", "file": pk.name, "size": pk.stat().st_size})
+    return _json({"job": row, "settings": _job_settings(entryid), "logs": logs,
+                  "can_retry": row["status"] in RETRYABLE and job_json_path(entryid).exists()})
+
+
+def job_logs(environ, entryid: str) -> Response:
+    q = _query(environ)
+    lines = min(int(q["lines"]) if q.get("lines", "").isdigit() else 300, 5000)
+    if q.get("kind") == "packager":
+        path = diagnostics.packager_log(entryid)
+    else:
+        files = diagnostics.ffmpeg_logs(entryid)
+        wanted = q.get("file")
+        path = next((p for p in files if p.name == wanted), files[0] if files else None)
+    if path is None or not path.exists():
+        return _json({"file": None, "lines": []})
+    return _json({"file": path.name, "lines": diagnostics.tail_lines(path, lines)})
+
+
+def job_retry(environ, entryid: str) -> Response:
+    row = db.fetch_one("SELECT status FROM query_mgr WHERE entryid=%s", (entryid,))
+    if not row:
+        return _error("job %s not found" % entryid, "404 Not Found")
+    if _int_status(row[0]) not in RETRYABLE:
+        return _error("job is %s; only failed or done jobs can be retried" % row[0], "409 Conflict")
+    if not job_json_path(entryid).exists():
+        return _error("job JSON is missing (the job never passed /add), re-submit it from the CMS", "409 Conflict")
+    db.execute("UPDATE query_mgr SET status=%s, error='', error_detail=NULL, stage='queued', worker='',"
+               " started_at='', finished_at='' WHERE entryid=%s", (Status.NEW, entryid))
+    _duration_cache.pop(entryid, None)
+    return _json({"ok": True, "entryid": entryid, "status": Status.NEW})
+
+
+def dispatch(environ, path: str) -> Response:
+    if not _authorized(environ):
+        return _error("missing or wrong X-API-Token", "401 Unauthorized")
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    parts = [p for p in path.split("/") if p][1:]          # drop "api"
+    if parts == ["stats"]:
+        return stats(environ)
+    if parts == ["jobs"]:
+        return jobs(environ)
+    if len(parts) >= 2 and parts[0] == "jobs":
+        entryid = parts[1]
+        if not ENTRY_ID.match(entryid):
+            return _error("bad entry id")
+        if len(parts) == 2:
+            return job_detail(environ, entryid)
+        if parts[2:] == ["logs"]:
+            return job_logs(environ, entryid)
+        if parts[2:] == ["retry"]:
+            return job_retry(environ, entryid) if method == "POST" else _error("use POST", "405 Method Not Allowed")
+    return _error("not found", "404 Not Found")

@@ -1,0 +1,117 @@
+# Transcoder
+
+The API receives jobs, workers pull them from `query_mgr` by status, and each job ends as HLS output (clear or DRM).
+
+```
+POST /add ──> query_mgr status 0
+                 │  file_alotter.py
+   ┌─────────────┼───────────────┬────────────────┐
+   ▼             ▼               ▼                ▼
+ 10 GPU        20 CPU         30 catchup       40 repackage
+ gpu_manager   cpu_manager    catchup.py       repackager_manager
+   │ (unsupported source → 20) │                │
+   └──────► encode → thumbnail → subtitles → package → sprite ◄┘
+                         │
+                 2 done (RD / SNF / SF)   or   5 failed (TF / PF)
+```
+
+| Status | Meaning | Status | Meaning |
+|---|---|---|---|
+| 0 | new | 2 | done |
+| 10 / 11 | GPU queued / running | 5 | failed |
+| 20 / 21 | CPU queued / running | 404 | source file not found |
+| 30 / 31 | catchup queued / running | | |
+| 40 / 41 | repackage queued / running | | |
+
+Error codes: `RD` done with subtitles, `SNF` done without subtitles, `SF` done but a subtitle failed,
+`TF` transcode failed, `PF` packaging failed, `TPNM` resolution not allowed, `FNF` file missing,
+`JNF` job JSON missing, `UFT` unsupported `file_type`.
+
+## Files
+
+| File | Role |
+|---|---|
+| `server.py` | HTTP API (`/add`, `/status`, `/remove`, Zabbix counters) |
+| `file_alotter.py` | routes status 0 to a queue |
+| `gpu_manager.py` / `cpu_manager.py` / `repackager_manager.py` / `catchup.py` | queue workers |
+| `worker.py` | generic queue worker (claim → child process → reap) |
+| `pipeline.py` | job runners: transcode, repackage, catchup |
+| `encode.py` | ffmpeg commands (NVENC and libx264) |
+| `packaging.py` | Shaka Packager command (clear TS or fMP4 + DRM) |
+| `subtitles.py` | SRT → WebVTT (also a CLI: `python3 subtitles.py in.srt out.vtt`) |
+| `thumbnails.py` | poster thumbnail and seek sprite |
+| `job.py` | job JSON → `Job` object |
+| `jobqueue.py` / `db.py` | `query_mgr` queries / MySQL connection |
+| `media.py` | ffprobe helpers |
+| `api.py` | dashboard API (`/api/*`) |
+| `diagnostics.py` | exact error lines and progress from ffmpeg / packager logs |
+| `gpu_monitor.py` | picks a GPU under `GPU_USAGE_LIMIT` |
+| `config.py` | every setting; override in `.env` |
+| `statuses.py` | status and error codes |
+
+## Deploy
+
+Needs Python 3.8+.
+
+```bash
+cd /root/transcoder
+tmux kill-session -t transcoder          # stop the old services
+# keep: json/ backup_json/ log/ server_config.yaml packager-linux-2.4.3 *.csv
+# copy the new files in, then delete the old ones listed below
+python3 -m venv env && source env/bin/activate
+pip install -r requirements.txt          # bjoern needs: apt install libev-dev
+cp .env.example .env && nano .env        # set DB_PASSWORD
+mysql -u root -p transcoder_db < migrations/001_add_publisher_id.sql   # once
+mysql -u root -p transcoder_db < migrations/002_tracking.sql           # once
+./start_transcoder_tmux.sh
+```
+
+Old files replaced by this version, safe to delete: `conf.py app_logger.py transcode_features.py
+gpu_transcode.py gpu_transcode.pyc cpu_transcode.py repackager.py gpu_mem.py srtvtt.py sprite.py
+generator get-pip.py process_count.txt`.
+
+## Transcode limit
+
+`MAX_TRANSCODE_FILES=4` (default): at most 4 files transcode at once, GPU and CPU together
+(statuses 11 + 21). A MySQL lock (`GET_LOCK('transcoder_slots')`) keeps the GPU and CPU managers
+from both taking the last slot. When the limit holds files back, `transcoding.log` gets:
+
+    [gpu] Max file limit reached: 4/4 files transcoding (MAX_TRANSCODE_FILES). 3 file(s) waiting in queue.
+    [gpu] Slot free after 412s, resuming
+
+The message repeats every `LIMIT_LOG_EVERY` seconds (300) while files wait. Each worker's own cap
+(`GPU_JOBS_PER_GPU`, `CPU_JOBS`) still applies under the shared limit.
+
+## CPU transcoding speed
+
+- Deinterlacing only runs when ffprobe reports an interlaced source, and only once per job.
+- `CPU_MODE=single`: one ffmpeg decodes the source once and splits it to every rendition.
+- `CPU_MODE=parallel`: one ffmpeg per rendition runs at the same time; `CPU_THREADS` cores are
+  shared by pixel count (on 32 cores: 360p 2, 720p 6, 900p 10, 1080p 14).
+- `CPU_MODE=auto` (default): parallel on 16+ cores, single below.
+- `CPU_CRF=21` switches the ladder to capped CRF: same max bitrate, better quality per bit.
+
+## Dashboard API and error tracking
+
+`server.py` also serves `/api/*` for the Next.js dashboard (`../transcoder-dashboard`):
+`/api/stats`, `/api/jobs`, `/api/jobs/<id>`, `/api/jobs/<id>/logs`, `POST /api/jobs/<id>/retry`.
+Every call needs header `X-API-Token: <API_TOKEN>` (set in `.env`).
+
+`migrations/002_tracking.sql` adds three columns the workers fill in:
+- `stage`: the step a job is on; a failed job keeps the step where it failed
+- `worker`: gpu0 / gpu1 / cpu / repack / catchup
+- `error_detail`: the exact error: ffmpeg's error lines, Shaka Packager output, or a Python traceback,
+  plus warnings (thumbnail, subtitle, sprite). DRM keys are masked.
+
+Intake failures (FNF, TPNM, JNF, UFT) also store a readable reason, and `finished_at` is now set.
+
+## publisherID
+
+`/add` reads `publisherID` from the job JSON and stores it in `query_mgr.publisherID`
+(empty if the CMS doesn't send it). `/status` returns it and accepts `?publisherID=` as a filter.
+Run `migrations/001_add_publisher_id.sql` once before deploying.
+
+## Settings you will touch
+
+All in `.env` (see `.env.example`): `DB_PASSWORD`, `GPUS`, `GPU_JOBS_PER_GPU`, `CPU_JOBS`,
+`CPU_PRESET`, `FORCE_CPU=true` (no-GPU server or GPU down), `IDLE_SLEEP`.

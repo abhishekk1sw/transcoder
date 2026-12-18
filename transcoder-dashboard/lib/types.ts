@@ -1,0 +1,104 @@
+export type Job = {
+  entryid: string;
+  name: string | null;
+  publisherID: string | null;
+  srv_id: string | null;
+  status: number;
+  error: string | null;
+  stage: string | null;
+  worker: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration: string | null;
+  is_packing: string | number | null;
+  progress?: number | null;
+  error_detail?: string | null;
+  error_detail_source?: "logs";
+  sprite?: number | null;
+  sprite_duration?: number | null;
+  source_seconds?: number | null;
+};
+
+export type QueueInfo = { queued: number; running?: number; max?: number };
+
+export type Gpu = {
+  index: number;
+  name: string;
+  util: number | null;
+  mem_used: number | null;
+  mem_total: number | null;
+  temp: number | null;
+  enc?: number;
+  dec?: number;
+  mem_util?: number;
+};
+
+export type Stats = {
+  time: string;
+  counts: Record<string, number>;
+  groups: { queued: number; running: number; done: number; failed: number };
+  queues: { gpu: QueueInfo; cpu: QueueInfo; catchup: QueueInfo; repack: QueueInfo; new: QueueInfo };
+  limit: { max: number; running: number; waiting: number };
+  totals: { completed: number | null; failed: number | null; seconds: number | null };
+  running: Job[];
+  recent_failed: Job[];
+  gpus: Gpu[];
+  system: {
+    cpus: number;
+    load: number[];
+    mem_total?: number;
+    mem_available?: number;
+    disks: { path: string; total: number; used: number; free: number }[];
+  };
+  services: { name: string; running: boolean; pids: number[] }[];
+  config: {
+    cpu_mode: string;
+    cpu_preset: string;
+    cpu_crf: number;
+    force_cpu: boolean;
+    gpus: number[];
+    gpu_jobs_per_gpu: number;
+    gpu_usage_limit: number;
+    cpu_jobs: number;
+  };
+};
+
+export type JobList = { total: number; limit: number; offset: number; jobs: Job[] };
+
+export type Rendition = {
+  vbr: number;
+  abr: number;
+  width: number;
+  height: number;
+  vprofile: string;
+  vlevel: string;
+};
+
+export type JobSettings = {
+  video_url: string;
+  dest_path: string;
+  codec_name: string;
+  pix_fmt: string;
+  fps: string;
+  ratio: string;
+  resolution: string;
+  file_type: string;
+  catchup: string;
+  is_drm: boolean;
+  drm_kid: string | null;
+  subtitles: string | null;
+  audio_tracks: string | null;
+  default_audio: string | null;
+  sprite: boolean;
+  renditions: Rendition[];
+};
+
+export type JobDetail = {
+  job: Job;
+  settings: JobSettings | null;
+  logs: { kind: "ffmpeg" | "packager"; file: string; size: number }[];
+  can_retry: boolean;
+};
+
+export type LogResponse = { file: string | null; lines: string[] };

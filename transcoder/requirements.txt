@@ -1,0 +1,6 @@
+mysql-connector-python>=8.0
+PyYAML>=5.1
+Pillow>=8.0
+# Faster HTTP server for server.py (needs libev-dev to build). Without it the
+# built-in threaded server is used.
+bjoern>=3.2

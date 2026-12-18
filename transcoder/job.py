@@ -1,0 +1,160 @@
+"""The job JSON (json/<entryid>.json) as a typed object.
+
+Field names in the JSON (thumbUrl, srtPath, audioPath, audioDefualt ...) are
+the CMS contract and are kept exactly, typos included.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+import config
+
+BLANK = (None, "", "null", "None")
+
+LANGUAGE_NAMES = {
+    "en": "English", "hi": "Hindi", "ml": "Malayalam", "ta": "Tamil", "fr": "French",
+    "de": "German", "es": "Spanish", "gu": "Gujarati", "mr": "Marathi", "bn": "Bengali",
+}
+
+
+def language_name(code: str) -> str:
+    return LANGUAGE_NAMES.get(code, code)
+
+
+def is_blank(value) -> bool:
+    return value in BLANK
+
+
+def parse_tracks(value) -> List[Tuple[str, str]]:
+    """'en:/a/en.aac|hi:/a/hi.aac' -> [('en', '/a/en.aac'), ('hi', '/a/hi.aac')]"""
+    if is_blank(value):
+        return []
+    tracks = []
+    for part in str(value).split("|"):
+        code, sep, path = part.partition(":")
+        if sep and path.strip():
+            tracks.append((code.replace(" ", ""), path.strip()))
+    return tracks
+
+
+@dataclass
+class Rendition:
+    vbr: int
+    abr: int
+    width: int
+    height: int
+    vprofile: str
+    vlevel: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Rendition":
+        return cls(vbr=int(d["vbr"]), abr=int(d["abr"]), width=int(d["width"]), height=int(d["height"]),
+                   vprofile=str(d["vprofile"]), vlevel=str(d["vlevel"]))
+
+
+@dataclass
+class Job:
+    raw: dict
+    entryid: str
+    video_url: str
+    dest_path: str
+    created_at: str
+    name: str
+    thumb_url: str
+    thumb_path: str
+    sprite_path: str
+    codec_name: str
+    pix_fmt: str
+    fps: str
+    ratio: str
+    renditions: List[Rendition]
+    subtitles: List[Tuple[str, str]] = field(default_factory=list)
+    audio_tracks: List[Tuple[str, str]] = field(default_factory=list)
+    default_audio: str = ""
+    sprite_enabled: bool = False
+    is_drm: bool = False
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Job":
+        renditions = [Rendition.from_json(h) for h in data["profile"][0]["hls"] if h.get("height") != ""]
+        return cls(
+            raw=data,
+            entryid=str(data["entryid"]),
+            video_url=str(data["video_url"]),
+            dest_path=str(data["dest_path"]).rstrip("/"),
+            created_at=str(data.get("created_at", "")),
+            name=str(data.get("name", "")),
+            thumb_url="" if is_blank(data.get("thumbUrl")) else str(data["thumbUrl"]),
+            thumb_path=str(data.get("thumb_path", "")),
+            sprite_path=str(data.get("sprite_path", "")),
+            codec_name=str(data.get("codec_name", "")),
+            pix_fmt=str(data.get("pix_fmt", "")),
+            fps=str(data.get("fps", "")),
+            ratio=str(data.get("ratio", "")),
+            renditions=renditions,
+            subtitles=parse_tracks(data.get("srtPath")),
+            audio_tracks=parse_tracks(data.get("audioPath")),
+            default_audio="" if is_blank(data.get("audioDefualt")) else str(data["audioDefualt"]),
+            sprite_enabled=str(data.get("sprite_tag", "0")) == "1",
+            is_drm=str(data.get("is_drm", "")) == "1",
+        )
+
+    # --- derived values -------------------------------------------------------
+    @property
+    def gop(self) -> int:
+        """Keyframe every 2 seconds."""
+        try:
+            return int(round(2 * float(self.fps)))
+        except ValueError:
+            return 50
+
+    @property
+    def separate_audio(self) -> bool:
+        """Audio comes as separate language files, not from the source video."""
+        return bool(self.audio_tracks)
+
+    @property
+    def drm(self) -> dict:
+        return self.raw.get("drm") or {}
+
+    @property
+    def has_drm_keys(self) -> bool:
+        return bool(self.drm.get("key") and self.drm.get("kid"))
+
+    @property
+    def mp4_dir(self) -> str:
+        return "%s/mp4" % self.dest_path
+
+    @property
+    def hls_dir(self) -> str:
+        return "%s/hls/%s" % (self.dest_path, self.entryid)
+
+    def rendition_mp4(self, vbr: int) -> str:
+        return "%s/%s_%s.mp4" % (self.mp4_dir, self.entryid, vbr)
+
+    @property
+    def top_rendition(self) -> Optional[Rendition]:
+        return max(self.renditions, key=lambda r: r.vbr) if self.renditions else None
+
+
+def job_json_path(entryid: str) -> Path:
+    return config.JSON_DIR / ("%s.json" % entryid)
+
+
+def load_raw(entryid: str) -> dict:
+    with open(job_json_path(entryid)) as f:
+        return json.load(f)
+
+
+def save_raw(entryid: str, data: dict, directory: Optional[Path] = None) -> None:
+    directory = directory or config.JSON_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / ("%s.json" % entryid), "w") as f:
+        json.dump(data, f)
+
+
+def load_job(entryid: str) -> Job:
+    return Job.from_json(load_raw(entryid))
