@@ -130,6 +130,12 @@ CPU_THREADS = _int("CPU_THREADS", 0)                 # cores to use, 0 = all
 CPU_CRF = _int("CPU_CRF", 0)
 FORCE_CPU = _bool("FORCE_CPU", False)                # route every transcode job to the CPU queue
 
+# --- Webhook ------------------------------------------------------------------
+# The webhook itself (URL, secret, events, delete after delivery) is set on the
+# dashboard's Settings page and stored in SETTINGS_FILE, not here.
+SETTINGS_FILE = _path("SETTINGS_FILE", BASE_DIR / "settings.json")
+WEBHOOK_POLL = _int("WEBHOOK_POLL", 5)               # seconds between delivery checks
+
 # --- Repackager / catchup -----------------------------------------------------
 REPACK_JOBS = _int("REPACK_JOBS", 1)
 CATCHUP_JOBS = _int("CATCHUP_JOBS", 1)

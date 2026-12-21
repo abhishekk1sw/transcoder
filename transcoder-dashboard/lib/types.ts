@@ -18,6 +18,10 @@ export type Job = {
   sprite?: number | null;
   sprite_duration?: number | null;
   source_seconds?: number | null;
+  webhook_status?: "" | "pending" | "sent" | "failed" | null;
+  webhook_attempts?: number | null;
+  webhook_next_at?: string | null;
+  webhook_error?: string | null;
 };
 
 export type QueueInfo = { queued: number; running?: number; max?: number };
@@ -43,6 +47,7 @@ export type Stats = {
   totals: { completed: number | null; failed: number | null; seconds: number | null };
   running: Job[];
   recent_failed: Job[];
+  webhook: { enabled: boolean; host: string; events: string[]; delete_after_delivery: boolean; pending: number; failed: number };
   gpus: Gpu[];
   system: {
     cpus: number;
@@ -102,3 +107,15 @@ export type JobDetail = {
 };
 
 export type LogResponse = { file: string | null; lines: string[] };
+
+export type WebhookSettings = {
+  enabled: boolean;
+  url: string;
+  has_secret: boolean;
+  events: ("done" | "failed")[];
+  delete_after_delivery: boolean;
+  max_attempts: number;
+  timeout: number;
+};
+
+export type WebhookTest = { ok: boolean; status: number | null; ms: number; response: string; signed: boolean };

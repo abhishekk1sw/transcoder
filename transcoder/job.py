@@ -17,11 +17,28 @@ BLANK = (None, "", "null", "None")
 LANGUAGE_NAMES = {
     "en": "English", "hi": "Hindi", "ml": "Malayalam", "ta": "Tamil", "fr": "French",
     "de": "German", "es": "Spanish", "gu": "Gujarati", "mr": "Marathi", "bn": "Bengali",
+    "as": "Assamese", "te": "Telugu", "kn": "Kannada", "pa": "Punjabi", "ur": "Urdu", "or": "Odia",
+}
+
+
+# ffprobe reports ISO 639-2 tags ("eng"); playlists use the 2-letter code ("en")
+ISO639_2_TO_1 = {
+    "eng": "en", "hin": "hi", "mal": "ml", "tam": "ta", "fra": "fr", "fre": "fr", "deu": "de",
+    "ger": "de", "spa": "es", "guj": "gu", "mar": "mr", "ben": "bn", "asm": "as", "tel": "te",
+    "kan": "kn", "pan": "pa", "urd": "ur", "ori": "or",
 }
 
 
 def language_name(code: str) -> str:
     return LANGUAGE_NAMES.get(code, code)
+
+
+def normalize_language(tag) -> str:
+    """'eng' / 'en' / 'EN' -> 'en'; unknown or 'und' -> ''."""
+    tag = str(tag or "").strip().lower()
+    if not tag or tag in ("und", "unk", "mis", "zxx"):
+        return ""
+    return ISO639_2_TO_1.get(tag, tag if len(tag) == 2 else "")
 
 
 def is_blank(value) -> bool:

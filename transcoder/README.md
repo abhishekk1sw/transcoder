@@ -44,6 +44,7 @@ Error codes: `RD` done with subtitles, `SNF` done without subtitles, `SF` done b
 | `jobqueue.py` / `db.py` | `query_mgr` queries / MySQL connection |
 | `media.py` | ffprobe helpers |
 | `api.py` | dashboard API (`/api/*`) |
+| `webhook.py` / `webhook_sender.py` | webhook settings, payload, signing / delivery service with retries |
 | `diagnostics.py` | exact error lines and progress from ffmpeg / packager logs |
 | `gpu_monitor.py` | picks a GPU under `GPU_USAGE_LIMIT` |
 | `config.py` | every setting; override in `.env` |
@@ -63,6 +64,7 @@ pip install -r requirements.txt          # bjoern needs: apt install libev-dev
 cp .env.example .env && nano .env        # set DB_PASSWORD
 mysql -u root -p transcoder_db < migrations/001_add_publisher_id.sql   # once
 mysql -u root -p transcoder_db < migrations/002_tracking.sql           # once
+mysql -u root -p transcoder_db < migrations/003_webhook.sql            # once
 ./start_transcoder_tmux.sh
 ```
 
@@ -104,6 +106,18 @@ Every call needs header `X-API-Token: <API_TOKEN>` (set in `.env`).
   plus warnings (thumbnail, subtitle, sprite). DRM keys are masked.
 
 Intake failures (FNF, TPNM, JNF, UFT) also store a readable reason, and `finished_at` is now set.
+
+## Webhook
+
+Set on the dashboard's **Settings** page (saved to `settings.json`, no restart). When a job finishes
+(and, if chosen, when it fails), `webhook_sender.py` POSTs it to the URL with headers
+`X-Transcoder-Event`, `X-Transcoder-Delivery` and, with a secret, `X-Transcoder-Signature: sha256=<HMAC>`.
+A 2xx reply confirms delivery: with "delete after delivery" on, a done job is copied to `query_status`
+and removed from `query_mgr`. Other replies are retried after 1, 5, 15, 30, then every 60 minutes, and
+marked `failed` after the attempt limit (Settings lists them with Resend). Jobs are queued for delivery
+as they finish, so turning the webhook on never sends the existing history.
+
+`migrations/003_webhook.sql` adds `webhook_status`, `webhook_attempts`, `webhook_next_at`, `webhook_error`.
 
 ## publisherID
 

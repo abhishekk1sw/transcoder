@@ -5,6 +5,10 @@
     GET  /api/jobs/<entryid>              row + exact error + job settings + progress
     GET  /api/jobs/<entryid>/logs?kind=ffmpeg|packager&file=&lines=
     POST /api/jobs/<entryid>/retry        failed/done job -> status 0 (re-routed)
+    POST /api/jobs/<entryid>/webhook      deliver this job's webhook again
+    GET  /api/settings                    webhook settings (secret never returned)
+    POST /api/settings                    save webhook settings (JSON body)
+    POST /api/webhook/test                send a sample payload ({url?, secret?} to test unsaved values)
 
 If API_TOKEN is set, every call needs header X-API-Token: <token>.
 """
@@ -37,9 +41,10 @@ GROUPS = {
     "failed": (Status.FAILED, Status.NOT_FOUND),
 }
 LIST_COLUMNS = ["entryid", "name", "publisherID", "srv_id", "status", "error", "stage", "worker",
-                "created_at", "started_at", "finished_at", "duration", "is_packing"]
+                "created_at", "started_at", "finished_at", "duration", "is_packing", "webhook_status",
+                "webhook_attempts"]
 SERVICES = ["server.py", "file_alotter.py", "gpu_manager.py", "cpu_manager.py",
-            "repackager_manager.py", "catchup.py"]
+            "repackager_manager.py", "webhook_sender.py", "catchup.py"]
 RETRYABLE = (Status.FAILED, Status.NOT_FOUND, Status.DONE)
 
 _duration_cache: Dict[str, float] = {}
@@ -55,6 +60,19 @@ def _error(message: str, status: str = "400 Bad Request") -> Response:
 
 def _query(environ) -> Dict[str, str]:
     return {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True).items()}
+
+
+def _json_body(environ) -> dict:
+    try:
+        length = min(int(environ.get("CONTENT_LENGTH") or 0), 64 * 1024)
+    except ValueError:
+        length = 0
+    raw = environ["wsgi.input"].read(length) if length else b""
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _authorized(environ) -> bool:
@@ -195,6 +213,7 @@ def stats(environ) -> Response:
         "totals": totals,
         "running": [_with_progress(r) for r in running],
         "recent_failed": recent_failed,
+        "webhook": _webhook_summary(),
         "gpus": _gpus(),
         "system": _system(),
         "services": _services(),
@@ -217,6 +236,9 @@ def jobs(environ) -> Response:
     if q.get("q"):
         where.append("(entryid LIKE %s OR name LIKE %s)")
         args += ["%" + q["q"] + "%"] * 2
+    if q.get("webhook") in ("pending", "failed", "sent"):
+        where.append("webhook_status=%s")
+        args.append(q["webhook"])
     for param in ("publisherID", "srv_id", "worker", "error"):
         if q.get(param):
             where.append("%s=%%s" % param)
@@ -250,7 +272,7 @@ def _job_settings(entryid: str) -> Optional[dict]:
 
 
 def job_detail(environ, entryid: str) -> Response:
-    columns = LIST_COLUMNS + ["error_detail", "sprite", "sprite_duration"]
+    columns = LIST_COLUMNS + ["error_detail", "sprite", "sprite_duration", "webhook_next_at", "webhook_error"]
     rows = _rows("SELECT %s FROM query_mgr WHERE entryid=%%s" % ", ".join(columns), (entryid,), columns)
     if not rows:
         return _error("job %s not found" % entryid, "404 Not Found")
@@ -263,8 +285,9 @@ def job_detail(environ, entryid: str) -> Response:
             live = (live + "\n\n" if live else "") + diagnostics.packager_error(entryid)
         row["error_detail"] = live.strip() or None
         row["error_detail_source"] = "logs"
-    if row.get("error_detail"):
-        row["error_detail"] = diagnostics.mask_secrets(row["error_detail"])
+    for key in ("error_detail", "webhook_error"):
+        if row.get(key):
+            row[key] = diagnostics.mask_secrets(row[key])
     logs = [{"kind": "ffmpeg", "file": p.name, "size": p.stat().st_size} for p in diagnostics.ffmpeg_logs(entryid)]
     pk = diagnostics.packager_log(entryid)
     if pk.exists():
@@ -296,9 +319,57 @@ def job_retry(environ, entryid: str) -> Response:
     if not job_json_path(entryid).exists():
         return _error("job JSON is missing (the job never passed /add), re-submit it from the CMS", "409 Conflict")
     db.execute("UPDATE query_mgr SET status=%s, error='', error_detail=NULL, stage='queued', worker='',"
-               " started_at='', finished_at='' WHERE entryid=%s", (Status.NEW, entryid))
+               " started_at='', finished_at='', webhook_status='', webhook_attempts=0, webhook_next_at=NULL,"
+               " webhook_error=NULL WHERE entryid=%s", (Status.NEW, entryid))
     _duration_cache.pop(entryid, None)
     return _json({"ok": True, "entryid": entryid, "status": Status.NEW})
+
+
+def _webhook_summary() -> dict:
+    import webhook
+    s = webhook.load()
+    counts = {str(k): int(n) for k, n in db.fetch_all(
+        "SELECT webhook_status, COUNT(*) FROM query_mgr WHERE webhook_status IN ('pending', 'failed')"
+        " GROUP BY webhook_status")}
+    from urllib.parse import urlparse
+    return {"enabled": bool(s["enabled"] and s["url"]), "host": urlparse(s["url"]).netloc if s["url"] else "",
+            "events": s["events"], "delete_after_delivery": s["delete_after_delivery"],
+            "pending": counts.get("pending", 0), "failed": counts.get("failed", 0)}
+
+
+def settings_get(environ) -> Response:
+    import webhook
+    return _json({"webhook": webhook.public(webhook.load())})
+
+
+def settings_save(environ) -> Response:
+    import webhook
+    changes = _json_body(environ).get("webhook")
+    if not isinstance(changes, dict):
+        return _error('send {"webhook": {...}}')
+    settings, problem = webhook.validate(changes, webhook.load())
+    if problem:
+        return _error(problem, "422 Unprocessable Entity")
+    webhook.save(settings)
+    return _json({"ok": True, "webhook": webhook.public(settings)})
+
+
+def webhook_test(environ) -> Response:
+    """Send a sample payload to the saved URL, or to the URL / secret typed in the form."""
+    import webhook
+    body, saved = _json_body(environ), webhook.load()
+    url = str(body.get("url") or saved["url"]).strip()
+    secret = saved["secret"] if body.get("secret") is None else str(body["secret"])
+    if not url.lower().startswith(("http://", "https://")):
+        return _error("Set an http:// or https:// URL first", "422 Unprocessable Entity")
+    ok, code, detail, ms = webhook.send(url, webhook.sample_payload(), secret, saved["timeout"], "test")
+    return _json({"ok": ok, "status": code, "ms": ms, "response": detail, "signed": bool(secret)})
+
+
+def job_webhook_resend(environ, entryid: str) -> Response:
+    if not jobqueue.webhook_resend(entryid):
+        return _error("only a done or failed job still in query_mgr can be sent", "409 Conflict")
+    return _json({"ok": True, "entryid": entryid, "webhook_status": "pending"})
 
 
 def dispatch(environ, path: str) -> Response:
@@ -310,6 +381,10 @@ def dispatch(environ, path: str) -> Response:
         return stats(environ)
     if parts == ["jobs"]:
         return jobs(environ)
+    if parts == ["settings"]:
+        return settings_save(environ) if method == "POST" else settings_get(environ)
+    if parts == ["webhook", "test"]:
+        return webhook_test(environ) if method == "POST" else _error("use POST", "405 Method Not Allowed")
     if len(parts) >= 2 and parts[0] == "jobs":
         entryid = parts[1]
         if not ENTRY_ID.match(entryid):
@@ -320,4 +395,6 @@ def dispatch(environ, path: str) -> Response:
             return job_logs(environ, entryid)
         if parts[2:] == ["retry"]:
             return job_retry(environ, entryid) if method == "POST" else _error("use POST", "405 Method Not Allowed")
+        if parts[2:] == ["webhook"]:
+            return job_webhook_resend(environ, entryid) if method == "POST" else _error("use POST", "405 Method Not Allowed")
     return _error("not found", "404 Not Found")

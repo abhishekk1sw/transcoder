@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 
 import config
 import media
-from job import Job, language_name
+from job import Job, language_name, normalize_language
 
 log = logging.getLogger(__name__)
 
@@ -33,11 +33,18 @@ def _descriptor(source: str, stream: str, name: str, job: Job, drm: bool, **extr
     return ",".join(parts)
 
 
+def muxed_audio_language(job: Job, stream: dict) -> str:
+    """Language of the audio muxed into the renditions: the CMS's audioDefualt first
+    (many encoders tag every file 'eng'), else the file's own tag, else ''."""
+    return normalize_language(job.default_audio) or normalize_language((stream.get("tags") or {}).get("language"))
+
+
 def build_command(job: Job, drm: bool, subtitles: List[Tuple[str, Path]],
                   separate_audio: Optional[bool] = None) -> List[str]:
     if separate_audio is None:
         separate_audio = job.separate_audio
     args = [config.PACKAGER_DRM if drm else config.PACKAGER, "--quiet"]
+    default_language = job.default_audio
 
     for r in job.renditions:
         args.append(_descriptor(job.rendition_mp4(r.vbr), "video", str(r.vbr), job, drm))
@@ -47,12 +54,18 @@ def build_command(job: Job, drm: bool, subtitles: List[Tuple[str, Path]],
             args.append(_descriptor(path, "audio", code, job, drm,
                                     lang=code, hls_group_id="audio", hls_name=language_name(code)))
 
-    # Audio muxed into the renditions: package it once, from the highest-abr rendition
+    # Audio muxed into the renditions: package it once, from the highest-abr rendition.
+    # It needs lang + hls_name, or Shaka names it "stream_0" in the player's audio menu.
     if job.renditions:
         best = max(job.renditions, key=lambda r: r.abr)
         source = job.rendition_mp4(best.vbr)
-        if media.has_audio(source):
-            args.append(_descriptor(source, "audio", str(best.abr), job, drm, hls_group_id="audio"))
+        audio = media.streams(media.probe(source), "audio")
+        if audio:
+            lang = muxed_audio_language(job, audio[0])
+            label = {"lang": lang, "hls_name": language_name(lang)} if lang else {"hls_name": "Original"}
+            if lang and not separate_audio:
+                default_language = lang     # the only audio track: mark it DEFAULT=YES
+            args.append(_descriptor(source, "audio", str(best.abr), job, drm, hls_group_id="audio", **label))
 
     for code, vtt in subtitles:
         args.append(",".join([
@@ -63,8 +76,8 @@ def build_command(job: Job, drm: bool, subtitles: List[Tuple[str, Path]],
     if subtitles:
         args.append("--default_text_language=en")
 
-    if job.default_audio:
-        args.append("--default_language=%s" % job.default_audio)
+    if default_language:
+        args.append("--default_language=%s" % default_language)
     args += ["--hls_master_playlist_output", "%s/a.m3u8" % job.hls_dir]
 
     if drm and job.has_drm_keys:

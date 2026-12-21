@@ -65,8 +65,19 @@ def set_status(entryid: str, status: int, error: Optional[str] = None,
         if value is not None:
             fields.append(column + "=%s")
             params.append(value)
+    if _webhook_wanted(status):
+        fields.append("webhook_status='pending', webhook_attempts=0, webhook_next_at=NULL, webhook_error=NULL")
     params.append(entryid)
     db.execute("UPDATE query_mgr SET %s WHERE entryid=%%s" % ", ".join(fields), params)
+
+
+def _webhook_wanted(status) -> bool:
+    """Queue the job for webhook delivery as it finishes. Never breaks the job."""
+    try:
+        import webhook
+        return webhook.wants(status)
+    except Exception:
+        return False
 
 
 def set_started(entryid: str, started_at: str, worker: str = "") -> None:
@@ -91,10 +102,46 @@ def insert_entry(entryid, created_at, status, is_hls, is_mp4, duration, srv_id, 
                  publisher_id="", error_detail=None) -> None:
     db.execute(
         "INSERT INTO query_mgr (entryid, created_at, started_at, finished_at, status, is_hls, is_mp4,"
-        " duration, srv_id, is_packing, error, publisherID, error_detail, stage)"
-        " VALUES (%s, %s, '', '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        " duration, srv_id, is_packing, error, publisherID, error_detail, stage, webhook_status)"
+        " VALUES (%s, %s, '', '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (entryid, created_at, status, is_hls, is_mp4, duration, srv_id, is_packing, error, publisher_id,
-         error_detail, "intake" if error else "queued"))
+         error_detail, "intake" if error else "queued", "pending" if error and _webhook_wanted(status) else ""))
+
+
+# --- webhook delivery queue (webhook_sender.py) ------------------------------------
+
+WEBHOOK_COLUMNS = ["entryid", "name", "publisherID", "srv_id", "status", "error", "error_detail", "stage",
+                   "worker", "created_at", "started_at", "finished_at", "duration", "sprite", "sprite_duration",
+                   "is_packing", "webhook_attempts"]
+
+
+def webhook_due(now: str, limit: int = 20) -> list:
+    """Rows waiting for delivery whose next attempt time has come (now = 'YYYY-MM-DD HH:MM:SS')."""
+    rows = db.fetch_all(
+        "SELECT %s FROM query_mgr WHERE webhook_status='pending'"
+        " AND (webhook_next_at IS NULL OR webhook_next_at <= %%s) ORDER BY webhook_next_at LIMIT %%s"
+        % ", ".join(WEBHOOK_COLUMNS), (now, limit))
+    return [dict(zip(WEBHOOK_COLUMNS, r)) for r in rows]
+
+
+def webhook_sent(entryid: str) -> None:
+    db.execute("UPDATE query_mgr SET webhook_status='sent', webhook_attempts=webhook_attempts+1,"
+               " webhook_error=NULL, webhook_next_at=NULL WHERE entryid=%s", (entryid,))
+
+
+def webhook_retry(entryid: str, error: str, next_at: str) -> None:
+    db.execute("UPDATE query_mgr SET webhook_attempts=webhook_attempts+1, webhook_error=%s, webhook_next_at=%s"
+               " WHERE entryid=%s", (error, next_at, entryid))
+
+
+def webhook_gave_up(entryid: str, error: str) -> None:
+    db.execute("UPDATE query_mgr SET webhook_status='failed', webhook_attempts=webhook_attempts+1,"
+               " webhook_error=%s, webhook_next_at=NULL WHERE entryid=%s", (error, entryid))
+
+
+def webhook_resend(entryid: str) -> int:
+    return db.execute("UPDATE query_mgr SET webhook_status='pending', webhook_attempts=0, webhook_error=NULL,"
+                      " webhook_next_at=NULL WHERE entryid=%s AND status IN (2, 5, 404)", (entryid,))
 
 
 def archive_and_delete(entryid: str) -> None:

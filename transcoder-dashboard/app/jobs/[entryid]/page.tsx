@@ -1,18 +1,21 @@
 "use client";
 
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import { useState } from "react";
 import { ErrorPanel } from "@/components/ErrorPanel";
 import { LogViewer } from "@/components/LogViewer";
 import { StageStepper } from "@/components/StageStepper";
 import { Badge, Card, ErrorBanner, ErrorCodeBadge, ProgressBar, Skeleton, StatusBadge, UpdatedAt } from "@/components/ui";
-import { api, usePoll } from "@/lib/api";
+import { api, apiPost, usePoll } from "@/lib/api";
 import { elapsed, seconds } from "@/lib/format";
 import { isRunning } from "@/lib/status";
 import type { JobDetail } from "@/lib/types";
 
-export default function JobPage({ params }: { params: { entryid: string } }) {
-  const entryid = decodeURIComponent(params.entryid);
+export default function JobPage() {
+  // useParams works on Next 14 and 15+ (page props.params became a Promise in 15)
+  const params = useParams<{ entryid: string }>();
+  const entryid = decodeURIComponent(params?.entryid ?? "");
   const [fast, setFast] = useState(true);
   const { data, error, updatedAt, reload } = usePoll<JobDetail>(`jobs/${encodeURIComponent(entryid)}`, fast ? 3000 : 15000);
   const running = data ? isRunning(data.job.status) : false;
@@ -108,6 +111,7 @@ function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
           <Field label="Video length" value={seconds(job.duration || job.source_seconds)} />
           {job.sprite ? <Field label="Sprite" value={`${job.sprite} frames, every ${job.sprite_duration}s`} /> : null}
         </dl>
+        <WebhookRow job={job} reload={reload} />
       </Card>
 
       <ErrorPanel job={job} />
@@ -174,6 +178,54 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
     <div className="grid grid-cols-[7rem_1fr] gap-3">
       <dt className="text-slate-500">{label}</dt>
       <dd className={`break-all text-slate-800 ${mono ? "font-mono text-[12.5px]" : ""}`}>{value || "—"}</dd>
+    </div>
+  );
+}
+
+function WebhookRow({ job, reload }: { job: JobDetail["job"]; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const state = job.webhook_status || "";
+  if (!state && ![2, 5, 404].includes(job.status)) return null;
+
+  const resend = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await apiPost(`jobs/${encodeURIComponent(job.entryid)}/webhook`);
+      setMsg("Queued for delivery.");
+      reload();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const text = {
+    "": "Not sent (the webhook was off or not set for this event when the job finished)",
+    pending: job.webhook_attempts
+      ? `Retrying: ${job.webhook_attempts} attempt${job.webhook_attempts > 1 ? "s" : ""} failed${job.webhook_next_at ? `, next at ${job.webhook_next_at}` : ""}`
+      : "Waiting to be sent",
+    sent: `Delivered${job.webhook_attempts ? ` (attempt ${job.webhook_attempts})` : ""}`,
+    failed: `Gave up after ${job.webhook_attempts} attempts`,
+  }[state];
+  const tone = state === "failed" ? "text-rose-700" : state === "pending" ? "text-amber-700" : state === "sent" ? "text-emerald-700" : "text-slate-500";
+
+  return (
+    <div className="mt-4 border-t border-slate-100 pt-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-xs text-slate-500">Webhook</span>
+        <span className={tone}>{text}</span>
+        <button onClick={resend} disabled={busy}
+          className="rounded-md px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">
+          {busy ? "Queuing…" : state === "sent" ? "Send again" : "Send now"}
+        </button>
+        {msg && <span className="text-xs text-slate-600">{msg}</span>}
+      </div>
+      {job.webhook_error && state !== "sent" && (
+        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] text-rose-100">{job.webhook_error}</pre>
+      )}
     </div>
   );
 }

@@ -1,9 +1,45 @@
+# Transcoder backend. Git has no end-of-line comments: comments go on their own line.
+
+# secrets (.env.example stays tracked)
 .env
+.env.*
+!.env.example
+
+# virtualenvs
 env/
+venv/
+.venv/
+
+# bytecode / tooling
 __pycache__/
-*.pyc
-*.log
-log/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# webhook settings saved from the dashboard (holds the signing secret)
+settings.json
+
+# runtime data written by the services
 json/
 backup_json/
+log/
 *.csv
+process_count.txt
+
+# logs, including rotated ones (transcoding.log.1)
+*.log
+*.log.[0-9]*
+
+# Shaka Packager binaries: download per server
+packager-linux-*
+
+# video
+*.mp4
+*.mov
+*.mkv
+
+# editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

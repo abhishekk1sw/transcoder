@@ -6,7 +6,7 @@
 
 SESSION="transcoder"
 WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SERVICES=(server.py file_alotter.py gpu_manager.py repackager_manager.py cpu_manager.py)
+SERVICES=(server.py file_alotter.py gpu_manager.py repackager_manager.py cpu_manager.py webhook_sender.py)
 # add catchup.py to the list if you use catchup packaging
 
 # Find the virtualenv (env/, venv/ or .venv/)

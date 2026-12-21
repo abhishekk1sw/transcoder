@@ -6,6 +6,7 @@ export function StageStepper({ job, sprite }: { job: Job; sprite: boolean }) {
   const packageOnly = job.worker === "repack" || job.worker === "catchup" || job.status === 40 || job.status === 41 || job.status === 30 || job.status === 31;
   let steps = packageOnly ? PACKAGE_STAGES : TRANSCODE_STAGES;
   if (!sprite) steps = steps.filter((s) => s !== "sprite");
+  if (job.stage === "intake") steps = ["intake", ...steps.slice(1)]; // rejected at /add or by the router
 
   const stage = job.stage === "starting" ? steps[1] : job.stage || "queued";
   const failed = isFailed(job.status);

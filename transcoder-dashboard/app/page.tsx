@@ -32,10 +32,17 @@ export default function Dashboard() {
 
 function Body({ s }: { s: Stats }) {
   const limitFull = s.limit.max > 0 && s.limit.running >= s.limit.max;
-  const down = s.services.filter((x) => !x.running && x.name !== "catchup.py");
+  const down = s.services.filter((x) => !x.running && x.name !== "catchup.py" && (x.name !== "webhook_sender.py" || s.webhook?.enabled));
 
   return (
     <>
+      {s.webhook?.failed > 0 && (
+        <Link href="/settings" className="block rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 hover:bg-rose-100">
+          <span className="font-medium">{s.webhook.failed} webhook deliver{s.webhook.failed > 1 ? "ies" : "y"} gave up.</span>{" "}
+          Those jobs stay in the queue table until delivered. Open Settings to check the URL and resend.
+        </Link>
+      )}
+
       {down.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <span className="font-medium">Not running:</span>{" "}
@@ -84,6 +91,12 @@ function Body({ s }: { s: Stats }) {
                 </div>
               );
             })}
+            <Link href="/settings" className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm hover:text-sky-700">
+              <span className="text-slate-700">WEBHOOK</span>
+              <span className="text-slate-600">
+                {s.webhook?.enabled ? <>on → <span className="font-mono text-xs">{s.webhook.host}</span> · {s.webhook.pending} waiting</> : "off"}
+              </span>
+            </Link>
             <div className="border-t border-slate-100 pt-3 text-xs text-slate-500">
               CPU mode <b className="text-slate-700">{s.config.cpu_mode}</b> · preset <b className="text-slate-700">{s.config.cpu_preset}</b>
               {s.config.cpu_crf > 0 && <> · CRF <b className="text-slate-700">{s.config.cpu_crf}</b></>}

@@ -19,6 +19,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+/** POST JSON to the transcoder API. */
+export function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
+  return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
 /** Fetch `path` now and every `intervalMs`; pauses while the tab is hidden. */
 export function usePoll<T>(path: string | null, intervalMs: number) {
   const [data, setData] = useState<T | null>(null);

@@ -1,5 +1,24 @@
+# Transcoder dashboard (Next.js)
+
+# secrets (.env.example stays tracked)
+.env
+.env.*
+!.env.example
+
+# dependencies / build output
 node_modules/
 .next/
-.env
-.env.local
+out/
 next-env.d.ts
+*.tsbuildinfo
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+.vercel/
+.vscode/
+.idea/
+.DS_Store
