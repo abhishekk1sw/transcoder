@@ -292,7 +292,9 @@ def job_detail(environ, entryid: str) -> Response:
     pk = diagnostics.packager_log(entryid)
     if pk.exists():
         logs.append({"kind": "packager", "file": pk.name, "size": pk.stat().st_size})
+    import webhook
     return _json({"job": row, "settings": _job_settings(entryid), "logs": logs,
+                  "webhook_target": webhook.describe_target(webhook.load(), row.get("publisherID")),
                   "can_retry": row["status"] in RETRYABLE and job_json_path(entryid).exists()})
 
 
@@ -332,14 +334,25 @@ def _webhook_summary() -> dict:
         "SELECT webhook_status, COUNT(*) FROM query_mgr WHERE webhook_status IN ('pending', 'failed')"
         " GROUP BY webhook_status")}
     from urllib.parse import urlparse
-    return {"enabled": bool(s["enabled"] and s["url"]), "host": urlparse(s["url"]).netloc if s["url"] else "",
+    return {"enabled": bool(s["enabled"] and webhook.has_any_url(s)), "host": urlparse(s["url"]).netloc if s["url"] else "",
+            "publishers": sum(1 for p in s["publishers"] if p["enabled"] and p["url"]),
             "events": s["events"], "delete_after_delivery": s["delete_after_delivery"],
             "pending": counts.get("pending", 0), "failed": counts.get("failed", 0)}
 
 
+def _known_publishers() -> list:
+    """publisherIDs seen in query_mgr, to suggest in the dashboard form."""
+    try:
+        return [str(r[0]) for r in db.fetch_all(
+            "SELECT DISTINCT publisherID FROM query_mgr WHERE publisherID IS NOT NULL AND publisherID<>''"
+            " ORDER BY publisherID LIMIT 500")]
+    except Exception:
+        return []
+
+
 def settings_get(environ) -> Response:
     import webhook
-    return _json({"webhook": webhook.public(webhook.load())})
+    return _json({"webhook": webhook.public(webhook.load()), "known_publishers": _known_publishers()})
 
 
 def settings_save(environ) -> Response:
@@ -355,14 +368,24 @@ def settings_save(environ) -> Response:
 
 
 def webhook_test(environ) -> Response:
-    """Send a sample payload to the saved URL, or to the URL / secret typed in the form."""
+    """Send a sample payload to the saved URL, or to the URL / secret typed in the form.
+
+    {"publisher_id": "..."} tests that publisher's entry (saved secret unless one is typed)."""
     import webhook
     body, saved = _json_body(environ), webhook.load()
-    url = str(body.get("url") or saved["url"]).strip()
-    secret = saved["secret"] if body.get("secret") is None else str(body["secret"])
+    base = {"url": saved["url"], "secret": saved["secret"]}
+    pid = str(body.get("publisher_id") or "").strip()
+    if pid:
+        lookup = str(body.get("id_before") or pid).strip()
+        base = next(({"url": p["url"], "secret": p["secret"]} for p in saved["publishers"]
+                      if p["publisher_id"] == lookup), {"url": "", "secret": ""})
+    url = str(body.get("url") or base["url"]).strip()
+    secret = base["secret"] if body.get("secret") is None else str(body["secret"])
     if not url.lower().startswith(("http://", "https://")):
         return _error("Set an http:// or https:// URL first", "422 Unprocessable Entity")
-    ok, code, detail, ms = webhook.send(url, webhook.sample_payload(), secret, saved["timeout"], "test")
+    payload = webhook.sample_payload()
+    payload["publisherID"] = pid
+    ok, code, detail, ms = webhook.send(url, payload, secret, saved["timeout"], "test")
     return _json({"ok": ok, "status": code, "ms": ms, "response": detail, "signed": bool(secret)})
 
 

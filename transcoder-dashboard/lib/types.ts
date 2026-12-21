@@ -47,7 +47,7 @@ export type Stats = {
   totals: { completed: number | null; failed: number | null; seconds: number | null };
   running: Job[];
   recent_failed: Job[];
-  webhook: { enabled: boolean; host: string; events: string[]; delete_after_delivery: boolean; pending: number; failed: number };
+  webhook: { enabled: boolean; host: string; publishers?: number; events: string[]; delete_after_delivery: boolean; pending: number; failed: number };
   gpus: Gpu[];
   system: {
     cpus: number;
@@ -103,12 +103,25 @@ export type JobDetail = {
   job: Job;
   settings: JobSettings | null;
   logs: { kind: "ffmpeg" | "packager"; file: string; size: number }[];
+  webhook_target?: WebhookTarget;
   can_retry: boolean;
 };
 
+/** Where a job's webhook goes: its publisher's own URL, the default URL, or nowhere. */
+export type WebhookTarget = { route: "publisher" | "default" | "none"; url: string; host: string; signed: boolean; reason?: string };
+
 export type LogResponse = { file: string | null; lines: string[] };
 
+export type PublisherWebhook = {
+  publisher_id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  has_secret: boolean;
+};
+
 export type WebhookSettings = {
+  publishers: PublisherWebhook[];
   enabled: boolean;
   url: string;
   has_secret: boolean;

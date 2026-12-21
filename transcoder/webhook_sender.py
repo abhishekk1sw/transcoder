@@ -1,12 +1,14 @@
 """Webhook delivery: posts finished jobs (webhook_status = 'pending') to the
-webhook URL set on the dashboard.
+webhook URL set on the dashboard for the job's publisherID, or to the default URL.
 
     2xx  -> done job + "delete after delivery" on: copied to query_status, deleted from query_mgr
          -> otherwise: webhook_status = 'sent'
     else -> retried after 1, 5, 15, 30, 60, 60 ... minutes; 'failed' after max_attempts
             (the dashboard's Settings page lists these, with a Resend button)
 
-While the webhook is off or has no URL, pending rows wait untouched.
+While the webhook is off or has no URL at all, pending rows wait untouched. A row
+whose publisher has no URL any more (entry removed or switched off after the job
+was queued) is marked failed with that reason; Resend it after fixing the settings.
 """
 from logsetup import setup_logging
 
@@ -30,23 +32,33 @@ def _now() -> datetime:
 def deliver(row: dict, settings: dict) -> None:
     entryid = row["entryid"]
     attempt = int(row.get("webhook_attempts") or 0) + 1
+    target = webhook.target(settings, row.get("publisherID"))
+    if target is None:
+        pid = row.get("publisherID") or "(none)"
+        jobqueue.webhook_gave_up(entryid, "No webhook URL for publisherID %s: its entry is switched off, or there is"
+                                          " no default URL. Fix the settings, then Resend." % pid)
+        log.warning("%s: no webhook URL for publisherID %s, marked failed", entryid, pid)
+        return
     payload = webhook.build_payload(row)
-    ok, code, detail, ms = webhook.send(settings["url"], payload, settings["secret"], settings["timeout"],
+    ok, code, detail, ms = webhook.send(target["url"], payload, target["secret"], settings["timeout"],
                                         delivery_id="%s-%d" % (entryid, attempt))
+    where = "%s URL %s" % ("publisher %s" % target["publisher_id"] if target["route"] == "publisher" else "default",
+                           target["url"])
     if ok:
         # Mark it sent first: if the delete below fails, the job is never delivered twice.
         jobqueue.webhook_sent(entryid)
         if payload["event"] == "job.done" and settings["delete_after_delivery"]:
             try:
                 jobqueue.archive_and_delete(entryid)
-                log.info("%s: delivered (HTTP %s, %d ms), archived to query_status and deleted", entryid, code, ms)
+                log.info("%s: delivered to %s (HTTP %s, %d ms), archived to query_status and deleted",
+                         entryid, where, code, ms)
             except Exception:
                 log.exception("%s: delivered (HTTP %s) but archive/delete failed; row kept as 'sent'", entryid, code)
         else:
-            log.info("%s: delivered (HTTP %s, %d ms)", entryid, code, ms)
+            log.info("%s: delivered to %s (HTTP %s, %d ms)", entryid, where, code, ms)
         return
 
-    error = "Attempt %d at %s: %s" % (attempt, _now(), detail)
+    error = "Attempt %d at %s to %s: %s" % (attempt, _now(), where, detail)
     if attempt >= settings["max_attempts"]:
         jobqueue.webhook_gave_up(entryid, error)
         log.error("%s: delivery failed %d times, giving up: %s", entryid, attempt, detail)
@@ -58,7 +70,7 @@ def deliver(row: dict, settings: dict) -> None:
 
 def run_once() -> int:
     settings = webhook.load()
-    if not (settings["enabled"] and settings["url"]):
+    if not (settings["enabled"] and webhook.has_any_url(settings)):
         return 0
     rows = jobqueue.webhook_due(_now().strftime("%Y-%m-%d %H:%M:%S"))
     for row in rows:
@@ -71,9 +83,10 @@ def run_once() -> int:
 
 if __name__ == "__main__":
     s = webhook.load()
-    log.info("Webhook sender live (%s, events %s, delete after delivery %s)",
-             s["url"] if s["enabled"] and s["url"] else "webhook off", ",".join(s["events"]) or "none",
-             s["delete_after_delivery"])
+    routes = [p for p in s["publishers"] if p["enabled"]]
+    log.info("Webhook sender live (%s; default URL %s; %d publisher URL(s); events %s; delete after delivery %s)",
+             "on" if s["enabled"] else "webhook off", s["url"] or "none", len(routes),
+             ",".join(s["events"]) or "none", s["delete_after_delivery"])
     while True:
         try:
             if not run_once():

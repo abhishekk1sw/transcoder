@@ -80,6 +80,13 @@ def packager_error(entryid: str) -> str:
 def progress(entryid: str, duration_seconds: float) -> Optional[float]:
     """Transcode progress 0-100 from the last time= in the ffmpeg report(s);
     with several logs (parallel mode) the slowest rendition counts."""
+    chunks = config.FFMPEG_LOG_DIR / ("%s.chunks" % entryid)     # chunked mode: tasks done / total
+    if chunks.exists():
+        try:
+            done, total = (int(x) for x in chunks.read_text().split()[:2])
+            return round(100.0 * done / total, 1) if total else None
+        except (OSError, ValueError):
+            return None
     if not duration_seconds or duration_seconds <= 0:
         return None
     values = []

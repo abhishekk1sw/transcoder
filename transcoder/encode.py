@@ -64,7 +64,7 @@ def needs_deinterlace(info: Optional[dict]) -> bool:
 
 def cpu_mode() -> str:
     mode = config.CPU_MODE.lower()
-    if mode in ("single", "parallel"):
+    if mode in ("single", "parallel", "chunked"):
         return mode
     return "parallel" if (os.cpu_count() or 1) >= 16 else "single"
 

@@ -131,7 +131,8 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
     try:
         run.job = job = load_job(entryid)
         if gpu is None:
-            commands = encode.cpu_commands(job, media.probe(job.video_url))
+            info = media.probe(job.video_url)
+            commands = encode.cpu_commands(job, info)
         else:
             input_format = encode.gpu_input_format(job.codec_name, job.pix_fmt)
             if input_format is None:
@@ -144,7 +145,12 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
         log.info("%s: transcoding on %s, %d renditions", entryid,
                  "CPU (%s)" % encode.cpu_mode() if gpu is None else "GPU %s" % gpu, len(job.renditions))
         encode.prepare_output_dirs(job)
-        run.transcoded = encode.run_ffmpeg_many(commands, entryid)
+        (config.FFMPEG_LOG_DIR / ("%s.chunks" % entryid)).unlink(missing_ok=True)   # stale progress
+        if gpu is None and encode.cpu_mode() == "chunked":
+            import chunked
+            run.transcoded = chunked.encode(job, info)
+        else:
+            run.transcoded = encode.run_ffmpeg_many(commands, entryid)
         if not run.transcoded:
             run.note("ffmpeg failed", diagnostics.ffmpeg_error(entryid), fatal=True)
         else:

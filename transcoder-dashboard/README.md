@@ -9,7 +9,7 @@ progress, GPU / CPU / memory / disk, which services are up, and for any failure 
 | `/` | counts, limit (x / 4), running jobs with progress, recent failures, workers, GPU, server, services |
 | `/jobs` | every job, filter by Running / Queued / Failed / Done, search entry id or name, publisherID, result code |
 | `/jobs/<entryid>` | pipeline step it is on (or failed at), exact error, source + renditions, live ffmpeg / packager logs, Retry, webhook status + Send now |
-| `/settings` | webhook URL, signing secret, events, delete after delivery, Send test, deliveries waiting or failed |
+| `/settings` | default webhook URL, a URL + secret per publisher ID, events, delete after delivery, Send test, deliveries waiting or failed |
 | `/login` | login page; **Log out** sits at the top right |
 
 The browser only talks to this app. Its `/api/transcoder/*` route forwards to the transcoder's

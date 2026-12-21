@@ -3,8 +3,13 @@
 Settings live in SETTINGS_FILE (settings.json), not in .env, so the dashboard can
 change them without a restart; every process re-reads the file when it needs it.
 
+Each job goes to the URL set for its publisherID ("publishers" list), or to the
+default URL when its publisher has none. A publisher entry that is switched off
+receives nothing (its jobs are not queued).
+
 Flow: a job reaches a final status -> jobqueue.set_status marks it
-webhook_status='pending' if the webhook is on and wants that event ->
+webhook_status='pending' if the webhook is on, wants that event and has a URL
+for the job's publisher ->
 webhook_sender.py posts it -> 2xx: row archived to query_status and deleted
 (when delete_after_delivery is on), else marked 'sent' -> not 2xx: retried
 with backoff, 'failed' after max_attempts.
@@ -36,7 +41,9 @@ DEFAULTS = {
     "delete_after_delivery": True,
     "max_attempts": 10,
     "timeout": 15,
+    "publishers": [],      # [{"publisher_id", "name", "url", "secret", "enabled"}]
 }
+MAX_PUBLISHERS = 500
 # seconds to wait before attempt 2, 3, 4 ... (the last value repeats)
 BACKOFF = [60, 300, 900, 1800, 3600]
 USER_AGENT = "transcoder-webhook/1.0"
@@ -50,11 +57,58 @@ def load() -> dict:
         with open(config.SETTINGS_FILE) as f:
             data = json.load(f).get("webhook", {})
         settings.update({k: data[k] for k in DEFAULTS if k in data})
+        settings["publishers"] = [_route(p) for p in settings.get("publishers") or [] if isinstance(p, dict)]
     except FileNotFoundError:
         pass
     except (OSError, ValueError) as e:
         log.error("Cannot read %s: %s", config.SETTINGS_FILE, e)
     return settings
+
+
+def _route(p: dict) -> dict:
+    return {"publisher_id": str(p.get("publisher_id") or "").strip(), "name": str(p.get("name") or "").strip(),
+            "url": str(p.get("url") or "").strip(), "secret": str(p.get("secret") or ""),
+            "enabled": bool(p.get("enabled", True))}
+
+
+def _check_url(url: str) -> Optional[str]:
+    if url and not url.lower().startswith(("http://", "https://")):
+        return "URL must start with http:// or https://"
+    if len(url) > 2000:
+        return "URL is too long"
+    return None
+
+
+def _validate_publishers(items, current: list) -> Tuple[list, Optional[str]]:
+    """items from the dashboard; secret None = keep the saved one (looked up by id_before or publisher_id)."""
+    if not isinstance(items, list):
+        return current, "publishers must be a list"
+    if len(items) > MAX_PUBLISHERS:
+        return current, "at most %d publisher webhooks" % MAX_PUBLISHERS
+    saved = {p["publisher_id"]: p for p in current}
+    out, seen = [], set()
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            return current, "publisher row %d is not an object" % n
+        route = _route(item)
+        pid = route["publisher_id"]
+        if not pid:
+            return current, "publisher row %d: publisher ID is empty" % n
+        if len(pid) > 100:
+            return current, "publisher %s: ID is too long" % pid
+        if pid in seen:
+            return current, "publisher %s is listed twice" % pid
+        seen.add(pid)
+        if not route["url"]:
+            return current, "publisher %s: set a URL" % pid
+        problem = _check_url(route["url"])
+        if problem:
+            return current, "publisher %s: %s" % (pid, problem)
+        if item.get("secret") is None:
+            before = saved.get(str(item.get("id_before") or pid).strip())
+            route["secret"] = before["secret"] if before else ""
+        out.append(route)
+    return out, None
 
 
 def validate(changes: dict, current: dict) -> Tuple[dict, Optional[str]]:
@@ -64,10 +118,9 @@ def validate(changes: dict, current: dict) -> Tuple[dict, Optional[str]]:
         s["enabled"] = bool(changes["enabled"])
     if "url" in changes:
         url = str(changes["url"] or "").strip()
-        if url and not url.lower().startswith(("http://", "https://")):
-            return current, "URL must start with http:// or https://"
-        if len(url) > 2000:
-            return current, "URL is too long"
+        problem = _check_url(url)
+        if problem:
+            return current, problem
         s["url"] = url
     if "secret" in changes and changes["secret"] is not None:     # None = keep the saved secret
         s["secret"] = str(changes["secret"])
@@ -85,8 +138,13 @@ def validate(changes: dict, current: dict) -> Tuple[dict, Optional[str]]:
             if not lo <= value <= hi:
                 return current, "%s must be between %d and %d" % (key, lo, hi)
             s[key] = value
-    if s["enabled"] and not s["url"]:
-        return current, "Set a URL before turning the webhook on"
+    if "publishers" in changes:
+        routes, problem = _validate_publishers(changes["publishers"], current.get("publishers") or [])
+        if problem:
+            return current, problem
+        s["publishers"] = routes
+    if s["enabled"] and not has_any_url(s):
+        return current, "Set a default URL or a publisher URL before turning the webhook on"
     return s, None
 
 
@@ -107,10 +165,50 @@ def save(settings: dict) -> None:
 
 
 def public(settings: dict) -> dict:
-    """What the dashboard may see: never the secret itself."""
-    out = {k: v for k, v in settings.items() if k != "secret"}
+    """What the dashboard may see: never a secret itself."""
+    out = {k: v for k, v in settings.items() if k not in ("secret", "publishers")}
     out["has_secret"] = bool(settings.get("secret"))
+    out["publishers"] = [{"publisher_id": p["publisher_id"], "name": p["name"], "url": p["url"],
+                          "enabled": p["enabled"], "has_secret": bool(p["secret"])}
+                         for p in settings.get("publishers") or []]
     return out
+
+
+# --- which URL a job goes to --------------------------------------------------------
+
+def has_any_url(settings: dict) -> bool:
+    return bool(settings.get("url")) or any(p["enabled"] and p["url"] for p in settings.get("publishers") or [])
+
+
+def target(settings: dict, publisher_id) -> Optional[dict]:
+    """The URL and secret for a job of this publisher, or None when it gets no webhook.
+
+    A publisher with its own entry uses it (nothing is sent while that entry is
+    switched off); any other publisher, or a job without one, uses the default URL.
+    """
+    pid = str(publisher_id or "").strip()
+    for p in settings.get("publishers") or []:
+        if p["publisher_id"] == pid:
+            if p["enabled"] and p["url"]:
+                return {"url": p["url"], "secret": p["secret"], "route": "publisher", "publisher_id": pid}
+            return None
+    if settings.get("url"):
+        return {"url": settings["url"], "secret": settings.get("secret") or "", "route": "default",
+                "publisher_id": pid}
+    return None
+
+
+def describe_target(settings: dict, publisher_id) -> dict:
+    """For the dashboard: where this publisher's jobs go, without the secret."""
+    from urllib.parse import urlparse
+    t = target(settings, publisher_id) if settings.get("enabled") else None
+    pid = str(publisher_id or "").strip()
+    if t:
+        return {"route": t["route"], "url": t["url"], "host": urlparse(t["url"]).netloc, "signed": bool(t["secret"])}
+    off = any(p["publisher_id"] == pid for p in settings.get("publishers") or [])
+    reason = ("webhook is off" if not settings.get("enabled")
+              else "publisher %s is switched off" % pid if off else "no default URL and no URL for this publisher")
+    return {"route": "none", "url": "", "host": "", "signed": False, "reason": reason}
 
 
 def event_for(status) -> Optional[str]:
@@ -121,13 +219,20 @@ def event_for(status) -> Optional[str]:
     return "done" if status == 2 else "failed" if status in (5, 404) else None
 
 
-def wants(status) -> bool:
-    """Should a job that just reached `status` be queued for delivery?"""
+def wants(status, publisher_id=None, settings: Optional[dict] = None) -> bool:
+    """Should a job that just reached `status` be queued for delivery?
+
+    publisher_id None = not known yet: true when any URL could take it.
+    """
     event = event_for(status)
     if event is None:
         return False
-    s = load()
-    return bool(s["enabled"] and s["url"] and event in s["events"])
+    s = settings or load()
+    if not (s["enabled"] and event in s["events"]):
+        return False
+    if publisher_id is None:
+        return has_any_url(s)
+    return target(s, publisher_id) is not None
 
 
 # --- payload ----------------------------------------------------------------------

@@ -4,7 +4,14 @@ import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { Badge, Card, Empty, ErrorBanner, Skeleton, StatusBadge } from "@/components/ui";
 import { api, apiPost, usePoll } from "@/lib/api";
-import type { JobList, WebhookSettings, WebhookTest } from "@/lib/types";
+import type { JobList, PublisherWebhook, WebhookSettings, WebhookTest } from "@/lib/types";
+
+/** A publisher row being edited. secret "" = keep the saved one. */
+type Row = PublisherWebhook & { key: number; id_before: string; secret: string; removeSecret: boolean };
+let nextKey = 1;
+const toRows = (list: PublisherWebhook[] = []): Row[] =>
+  list.map((p) => ({ ...p, key: nextKey++, id_before: p.publisher_id, secret: "", removeSecret: false }));
+const rowSecret = (r: Row) => (r.removeSecret ? "" : r.secret ? r.secret : null);   // null = keep
 
 const SAMPLE = `POST <your URL>
 Content-Type: application/json
@@ -43,11 +50,12 @@ X-Transcoder-Signature: sha256=<HMAC-SHA256 of the raw body with your secret>
 
 export default function SettingsPage() {
   const [saved, setSaved] = useState<WebhookSettings | null>(null);
+  const [known, setKnown] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = () =>
-    api<{ webhook: WebhookSettings }>("settings")
-      .then((d) => { setSaved(d.webhook); setLoadError(null); })
+    api<{ webhook: WebhookSettings; known_publishers?: string[] }>("settings")
+      .then((d) => { setSaved(d.webhook); setKnown(d.known_publishers ?? []); setLoadError(null); })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
   useEffect(() => { load(); }, []);
 
@@ -55,10 +63,12 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold">Settings</h1>
-        <p className="text-sm text-slate-500">Webhook for finished jobs. Saved on the transcoder server; no restart needed.</p>
+        <p className="text-sm text-slate-500">
+          Webhook for finished jobs: one URL per publisher ID, plus a default URL for the rest. Saved on the transcoder server; no restart needed.
+        </p>
       </div>
       {loadError && <ErrorBanner message={loadError} onRetry={load} />}
-      {!saved ? (!loadError && <Skeleton className="h-96" />) : <WebhookForm saved={saved} onSaved={setSaved} />}
+      {!saved ? (!loadError && <Skeleton className="h-96" />) : <WebhookForm saved={saved} known={known} onSaved={setSaved} />}
       <Deliveries />
       <Card title="What your endpoint receives">
         <p className="mb-3 text-sm text-slate-600">
@@ -74,8 +84,9 @@ export default function SettingsPage() {
   );
 }
 
-function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: WebhookSettings) => void }) {
+function WebhookForm({ saved, known, onSaved }: { saved: WebhookSettings; known: string[]; onSaved: (s: WebhookSettings) => void }) {
   const [form, setForm] = useState(saved);
+  const [rows, setRows] = useState<Row[]>(() => toRows(saved.publishers));
   const [secret, setSecret] = useState("");          // empty = keep the saved one
   const [removeSecret, setRemoveSecret] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -98,10 +109,15 @@ function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: 
         webhook: {
           enabled: form.enabled, url: form.url.trim(), events: form.events, secret: secretValue,
           delete_after_delivery: form.delete_after_delivery, max_attempts: form.max_attempts, timeout: form.timeout,
+          publishers: rows.map((r) => ({
+            publisher_id: r.publisher_id.trim(), id_before: r.id_before, name: r.name.trim(), url: r.url.trim(),
+            enabled: r.enabled, secret: rowSecret(r),
+          })),
         },
       });
       onSaved(res.webhook);
       setForm(res.webhook);
+      setRows(toRows(res.webhook.publishers));
       setSecret("");
       setRemoveSecret(false);
       setMessage({ ok: true, text: "Saved." });
@@ -125,19 +141,23 @@ function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: 
     }
   };
 
-  const dirty = JSON.stringify(form) !== JSON.stringify(saved) || secret !== "" || removeSecret;
+  const rowsDirty =
+    JSON.stringify(rows.map(({ publisher_id, name, url, enabled }) => ({ publisher_id, name, url, enabled }))) !==
+      JSON.stringify((saved.publishers ?? []).map(({ publisher_id, name, url, enabled }) => ({ publisher_id, name, url, enabled }))) ||
+    rows.some((r) => r.secret !== "" || r.removeSecret);
+  const dirty = JSON.stringify({ ...form, publishers: [] }) !== JSON.stringify({ ...saved, publishers: [] }) || secret !== "" || removeSecret || rowsDirty;
 
   return (
     <Card title="Webhook" action={saved.enabled ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>}>
       <form onSubmit={save} className="space-y-5">
         <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
           <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />
-          Send finished jobs to this URL
+          Send finished jobs to the webhook
         </label>
 
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm text-slate-700 md:col-span-2">
-            Webhook URL
+            Default URL <span className="text-slate-400">(publishers without their own URL below; leave empty to send only those listed)</span>
             <input value={form.url} onChange={(e) => set("url", e.target.value)} placeholder="https://cms.example.com/hooks/transcoder"
               className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-slate-400" />
           </label>
@@ -161,6 +181,8 @@ function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: 
             </div>
           </div>
         </div>
+
+        <PublisherRows rows={rows} setRows={setRows} known={known} />
 
         <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
           <input type="checkbox" className="mt-0.5" checked={form.delete_after_delivery} onChange={(e) => set("delete_after_delivery", e.target.checked)} />
@@ -192,7 +214,7 @@ function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: 
           </button>
           <button type="button" onClick={sendTest} disabled={testing || !form.url.trim()}
             className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-40">
-            {testing ? "Sending…" : "Send test"}
+            {testing ? "Sending…" : "Test default URL"}
           </button>
           {message && <span className={`text-sm ${message.ok ? "text-emerald-700" : "text-rose-700"}`}>{message.text}</span>}
         </div>
@@ -214,6 +236,112 @@ function WebhookForm({ saved, onSaved }: { saved: WebhookSettings; onSaved: (s: 
         )}
       </form>
     </Card>
+  );
+}
+
+function PublisherRows({ rows, setRows, known }: { rows: Row[]; setRows: (f: (r: Row[]) => Row[]) => void; known: string[] }) {
+  const [tests, setTests] = useState<Record<number, { busy?: boolean; result?: WebhookTest; error?: string }>>({});
+  const update = (key: number, change: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const add = () =>
+    setRows((rs) => [...rs, { key: nextKey++, publisher_id: "", id_before: "", name: "", url: "", enabled: true, has_secret: false, secret: "", removeSecret: false }]);
+  const remove = (key: number) => setRows((rs) => rs.filter((r) => r.key !== key));
+  const listed = new Set(rows.map((r) => r.publisher_id.trim()));
+  const unlisted = known.filter((k) => !listed.has(k));
+  const ids = rows.map((r) => r.publisher_id.trim()).filter(Boolean);
+  const dupes = new Set(ids.filter((id, i) => ids.indexOf(id) !== i));
+
+  const test = async (r: Row) => {
+    setTests((t) => ({ ...t, [r.key]: { busy: true } }));
+    try {
+      const result = await apiPost<WebhookTest>("webhook/test", {
+        publisher_id: r.publisher_id.trim(), id_before: r.id_before, url: r.url.trim(), secret: rowSecret(r),
+      });
+      setTests((t) => ({ ...t, [r.key]: { result } }));
+    } catch (e) {
+      setTests((t) => ({ ...t, [r.key]: { error: e instanceof Error ? e.message : String(e) } }));
+    }
+  };
+
+  const input = "w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50";
+  return (
+    <div className="rounded-lg border border-slate-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5">
+        <div>
+          <div className="text-sm font-medium text-slate-800">URL per publisher ID</div>
+          <div className="text-xs text-slate-500">
+            A job goes to the URL of its <code className="font-mono">publisherID</code>. A switched-off row sends that publisher nothing, even with a default URL.
+          </div>
+        </div>
+        <button type="button" onClick={add} className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">
+          + Add publisher
+        </button>
+      </div>
+      <datalist id="known-publishers">{unlisted.map((k) => <option key={k} value={k} />)}</datalist>
+      {rows.length === 0 ? (
+        <div className="px-3 py-4 text-sm text-slate-500">
+          No publisher URLs: every job uses the default URL.
+          {unlisted.length > 0 && <> Publisher IDs in the queue now: <span className="font-mono text-xs">{unlisted.slice(0, 8).join(", ")}</span>{unlisted.length > 8 ? " …" : ""}</>}
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {rows.map((r) => {
+            const t = tests[r.key];
+            return (
+              <div key={r.key} className={`space-y-2 px-3 py-3 ${r.enabled ? "" : "bg-slate-50/60"}`}>
+                <div className="grid gap-2 md:grid-cols-[minmax(0,10rem)_minmax(0,9rem)_minmax(0,1fr)_minmax(0,11rem)]">
+                  <label className="text-xs text-slate-500">
+                    Publisher ID
+                    <input value={r.publisher_id} list="known-publishers" onChange={(e) => update(r.key, { publisher_id: e.target.value })}
+                      placeholder="pub_reeldrama" className={`${input} mt-0.5 font-mono ${dupes.has(r.publisher_id.trim()) ? "border-rose-400" : ""}`} />
+                  </label>
+                  <label className="text-xs text-slate-500">
+                    Label <span className="text-slate-400">(optional)</span>
+                    <input value={r.name} onChange={(e) => update(r.key, { name: e.target.value })} placeholder="name shown here only" className={`${input} mt-0.5`} />
+                  </label>
+                  <label className="text-xs text-slate-500">
+                    URL
+                    <input value={r.url} onChange={(e) => update(r.key, { url: e.target.value })} placeholder="https://cms.example.com/hooks/transcoder"
+                      className={`${input} mt-0.5 font-mono`} />
+                  </label>
+                  <label className="text-xs text-slate-500">
+                    Signing secret
+                    <input type="password" value={r.secret} disabled={r.removeSecret} autoComplete="new-password"
+                      onChange={(e) => update(r.key, { secret: e.target.value })}
+                      placeholder={r.has_secret ? "•••• saved · type to replace" : "optional"} className={`${input} mt-0.5 font-mono`} />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={r.enabled} onChange={(e) => update(r.key, { enabled: e.target.checked })} /> On
+                  </label>
+                  {r.has_secret && (
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={r.removeSecret} onChange={(e) => update(r.key, { removeSecret: e.target.checked })} /> Remove saved secret
+                    </label>
+                  )}
+                  <button type="button" onClick={() => test(r)} disabled={t?.busy || !r.url.trim()}
+                    className="rounded-md px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-white disabled:opacity-40">
+                    {t?.busy ? "Sending…" : "Send test"}
+                  </button>
+                  <button type="button" onClick={() => remove(r.key)} className="rounded-md px-2 py-0.5 font-medium text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50">
+                    Remove
+                  </button>
+                  {dupes.has(r.publisher_id.trim()) && <span className="text-rose-700">This publisher ID is listed twice</span>}
+                  {t?.error && <span className="text-rose-700">{t.error}</span>}
+                  {t?.result && (
+                    <span className={t.result.ok ? "text-emerald-700" : "text-rose-700"}>
+                      {t.result.ok ? "Delivered" : "Not delivered"} · {t.result.status ? `HTTP ${t.result.status}` : "no response"} · {t.result.ms} ms
+                      {t.result.signed ? " · signed" : " · unsigned"}
+                      {!t.result.ok && t.result.response ? ` · ${t.result.response.slice(0, 120)}` : ""}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -242,7 +370,7 @@ function Deliveries() {
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-              <th className="py-2 font-medium">Entry</th><th className="py-2 font-medium">Job</th>
+              <th className="py-2 font-medium">Entry</th><th className="py-2 font-medium">Publisher</th><th className="py-2 font-medium">Job</th>
               <th className="py-2 font-medium">Delivery</th><th className="py-2 font-medium">Attempts</th><th className="py-2" />
             </tr>
           </thead>
@@ -250,6 +378,7 @@ function Deliveries() {
             {rows.map((j) => (
               <tr key={j.entryid}>
                 <td className="py-2"><Link href={`/jobs/${encodeURIComponent(j.entryid)}`} className="font-mono text-[13px] hover:text-sky-700">{j.entryid}</Link></td>
+                <td className="py-2 font-mono text-xs text-slate-600">{j.publisherID || "–"}</td>
                 <td className="py-2"><StatusBadge status={j.status} /></td>
                 <td className="py-2">{j.webhook_status === "failed" ? <Badge tone="red">gave up</Badge> : j.webhook_attempts ? <Badge tone="amber">retrying</Badge> : <Badge>waiting</Badge>}</td>
                 <td className="py-2 tabular-nums text-slate-600">{j.webhook_attempts ?? 0}</td>

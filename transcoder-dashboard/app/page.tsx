@@ -94,7 +94,12 @@ function Body({ s }: { s: Stats }) {
             <Link href="/settings" className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm hover:text-sky-700">
               <span className="text-slate-700">WEBHOOK</span>
               <span className="text-slate-600">
-                {s.webhook?.enabled ? <>on → <span className="font-mono text-xs">{s.webhook.host}</span> · {s.webhook.pending} waiting</> : "off"}
+                {s.webhook?.enabled ? (
+                  <>
+                    on → <span className="font-mono text-xs">{s.webhook.host || "no default URL"}</span>
+                    {s.webhook.publishers ? ` + ${s.webhook.publishers} publisher URL${s.webhook.publishers > 1 ? "s" : ""}` : ""} · {s.webhook.pending} waiting
+                  </>
+                ) : "off"}
               </span>
             </Link>
             <div className="border-t border-slate-100 pt-3 text-xs text-slate-500">

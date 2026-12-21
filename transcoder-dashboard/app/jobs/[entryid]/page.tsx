@@ -10,7 +10,7 @@ import { Badge, Card, ErrorBanner, ErrorCodeBadge, ProgressBar, Skeleton, Status
 import { api, apiPost, usePoll } from "@/lib/api";
 import { elapsed, seconds } from "@/lib/format";
 import { isRunning } from "@/lib/status";
-import type { JobDetail } from "@/lib/types";
+import type { JobDetail, WebhookTarget } from "@/lib/types";
 
 export default function JobPage() {
   // useParams works on Next 14 and 15+ (page props.params became a Promise in 15)
@@ -111,7 +111,7 @@ function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
           <Field label="Video length" value={seconds(job.duration || job.source_seconds)} />
           {job.sprite ? <Field label="Sprite" value={`${job.sprite} frames, every ${job.sprite_duration}s`} /> : null}
         </dl>
-        <WebhookRow job={job} reload={reload} />
+        <WebhookRow job={job} target={d.webhook_target} reload={reload} />
       </Card>
 
       <ErrorPanel job={job} />
@@ -182,7 +182,7 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
   );
 }
 
-function WebhookRow({ job, reload }: { job: JobDetail["job"]; reload: () => void }) {
+function WebhookRow({ job, target, reload }: { job: JobDetail["job"]; target?: WebhookTarget; reload: () => void }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const state = job.webhook_status || "";
@@ -203,7 +203,7 @@ function WebhookRow({ job, reload }: { job: JobDetail["job"]; reload: () => void
   };
 
   const text = {
-    "": "Not sent (the webhook was off or not set for this event when the job finished)",
+    "": "Not sent (when the job finished the webhook was off, not set for this event, or had no URL for this publisher)",
     pending: job.webhook_attempts
       ? `Retrying: ${job.webhook_attempts} attempt${job.webhook_attempts > 1 ? "s" : ""} failed${job.webhook_next_at ? `, next at ${job.webhook_next_at}` : ""}`
       : "Waiting to be sent",
@@ -223,6 +223,18 @@ function WebhookRow({ job, reload }: { job: JobDetail["job"]; reload: () => void
         </button>
         {msg && <span className="text-xs text-slate-600">{msg}</span>}
       </div>
+      {target && (
+        <div className="mt-1.5 text-xs text-slate-500">
+          {target.route === "none" ? (
+            <>Goes nowhere now: {target.reason}. <Link href="/settings" className="text-sky-700 hover:underline">Settings</Link></>
+          ) : (
+            <>
+              Goes to {target.route === "publisher" ? <>the URL for publisher <span className="font-mono">{job.publisherID}</span></> : "the default URL"}:{" "}
+              <span className="font-mono text-slate-700">{target.url}</span>{target.signed ? " · signed" : " · unsigned"}
+            </>
+          )}
+        </div>
+      )}
       {job.webhook_error && state !== "sent" && (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] text-rose-100">{job.webhook_error}</pre>
       )}

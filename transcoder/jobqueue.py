@@ -65,17 +65,23 @@ def set_status(entryid: str, status: int, error: Optional[str] = None,
         if value is not None:
             fields.append(column + "=%s")
             params.append(value)
-    if _webhook_wanted(status):
+    if _webhook_wanted(status, entryid=entryid):
         fields.append("webhook_status='pending', webhook_attempts=0, webhook_next_at=NULL, webhook_error=NULL")
     params.append(entryid)
     db.execute("UPDATE query_mgr SET %s WHERE entryid=%%s" % ", ".join(fields), params)
 
 
-def _webhook_wanted(status) -> bool:
-    """Queue the job for webhook delivery as it finishes. Never breaks the job."""
+def _webhook_wanted(status, entryid: Optional[str] = None, publisher_id=None) -> bool:
+    """Queue the job for webhook delivery as it finishes: only when the job's
+    publisher has a URL (its own or the default). Never breaks the job."""
     try:
         import webhook
-        return webhook.wants(status)
+        settings = webhook.load()
+        if not webhook.wants(status, None, settings):        # webhook off / event not wanted / no URL at all
+            return False
+        if publisher_id is None and entryid is not None:
+            publisher_id = db.fetch_value("SELECT publisherID FROM query_mgr WHERE entryid=%s", (entryid,)) or ""
+        return webhook.wants(status, publisher_id, settings)
     except Exception:
         return False
 
@@ -105,7 +111,7 @@ def insert_entry(entryid, created_at, status, is_hls, is_mp4, duration, srv_id, 
         " duration, srv_id, is_packing, error, publisherID, error_detail, stage, webhook_status)"
         " VALUES (%s, %s, '', '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (entryid, created_at, status, is_hls, is_mp4, duration, srv_id, is_packing, error, publisher_id,
-         error_detail, "intake" if error else "queued", "pending" if error and _webhook_wanted(status) else ""))
+         error_detail, "intake" if error else "queued", "pending" if error and _webhook_wanted(status, publisher_id=publisher_id or "") else ""))
 
 
 # --- webhook delivery queue (webhook_sender.py) ------------------------------------

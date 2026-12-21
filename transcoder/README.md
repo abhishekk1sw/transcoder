@@ -37,6 +37,7 @@ Error codes: `RD` done with subtitles, `SNF` done without subtitles, `SF` done b
 | `worker.py` | generic queue worker (claim → child process → reap) |
 | `pipeline.py` | job runners: transcode, repackage, catchup |
 | `encode.py` | ffmpeg commands (NVENC and libx264) |
+| `chunked.py` | chunked parallel two-pass CPU encoding (`CPU_MODE=chunked`) |
 | `packaging.py` | Shaka Packager command (clear TS or fMP4 + DRM) |
 | `subtitles.py` | SRT → WebVTT (also a CLI: `python3 subtitles.py in.srt out.vtt`) |
 | `thumbnails.py` | poster thumbnail and seek sprite |
@@ -90,7 +91,13 @@ The message repeats every `LIMIT_LOG_EVERY` seconds (300) while files wait. Each
 - `CPU_MODE=single`: one ffmpeg decodes the source once and splits it to every rendition.
 - `CPU_MODE=parallel`: one ffmpeg per rendition runs at the same time; `CPU_THREADS` cores are
   shared by pixel count (on 32 cores: 360p 2, 720p 6, 900p 10, 1080p 14).
-- `CPU_MODE=auto` (default): parallel on 16+ cores, single below.
+- `CPU_MODE=chunked`: like chunked_encode.sh. The video is cut into ~`CPU_CHUNK_SECONDS` chunks
+  (a whole number of GOPs), every chunk x rendition is encoded at the same time with two-pass x264
+  (`CPU_TWO_PASS`, `CPU_CHUNK_THREADS` threads each, peaks up to `CPU_PEAK_RATIO` x the bitrate),
+  audio is encoded once per bitrate, and each rendition is joined into the usual `<entryid>_<vbr>.mp4`.
+  Each chunk decodes from the source with a frame-exact seek, so open-GOP sources lose no frames.
+  Fastest on 32+ cores and for long files. Code: `chunked.py`.
+- `CPU_MODE=auto` (default): parallel on 16+ cores, single below (never chunked).
 - `CPU_CRF=21` switches the ladder to capped CRF: same max bitrate, better quality per bit.
 
 ## Dashboard API and error tracking
@@ -116,6 +123,23 @@ A 2xx reply confirms delivery: with "delete after delivery" on, a done job is co
 and removed from `query_mgr`. Other replies are retried after 1, 5, 15, 30, then every 60 minutes, and
 marked `failed` after the attempt limit (Settings lists them with Resend). Jobs are queued for delivery
 as they finish, so turning the webhook on never sends the existing history.
+
+### URL per publisher ID
+
+Settings → "URL per publisher ID" maps a `publisherID` to its own URL and signing secret. A job goes to
+its publisher's URL; publishers with no row use the default URL (leave the default empty to send only
+the listed publishers). A row switched off sends that publisher nothing, even with a default URL set.
+The choice is made when the job finishes (a job with no URL is not queued) and again at delivery: if the
+row was removed or switched off meanwhile, the delivery is marked failed with that reason, so fix the
+settings and press Resend. The job page shows where its webhook goes. Example `settings.json`:
+
+```json
+{"webhook": {"enabled": true, "url": "https://cms.example.com/hooks/transcoder", "secret": "...",
+  "events": ["done"], "delete_after_delivery": true, "max_attempts": 10, "timeout": 15,
+  "publishers": [
+    {"publisher_id": "pub_reeldrama", "name": "Reeldrama CMS", "url": "https://reeldrama.example/hook",
+     "secret": "...", "enabled": true}]}}
+```
 
 `migrations/003_webhook.sql` adds `webhook_status`, `webhook_attempts`, `webhook_next_at`, `webhook_error`.
 
