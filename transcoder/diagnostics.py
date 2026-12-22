@@ -55,7 +55,7 @@ def error_lines(text: str, limit: int = 20) -> List[str]:
     found, seen = [], set()
     for line in text.replace("\r", "\n").split("\n"):
         line = line.strip()
-        if not line or not ERROR_LINE.search(line) or NOISE.search(line) or line in seen:
+        if not line or line.startswith("# ") or not ERROR_LINE.search(line) or NOISE.search(line) or line in seen:
             continue
         seen.add(line)
         found.append(line)
@@ -73,7 +73,7 @@ def ffmpeg_error(entryid: str) -> str:
 
 def packager_error(entryid: str) -> str:
     text = tail_text(packager_log(entryid))
-    lines = error_lines(text) or [l for l in text.splitlines() if l.strip()][-10:]
+    lines = error_lines(text) or [l for l in text.splitlines() if l.strip() and not l.startswith("# ")][-10:]
     return "\n".join(lines)
 
 

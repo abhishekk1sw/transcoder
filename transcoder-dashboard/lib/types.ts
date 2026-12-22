@@ -1,5 +1,7 @@
 export type Job = {
   entryid: string;
+  /** true = moved out of query_mgr (failed job in query_failed); read from query_status */
+  archived?: boolean;
   name: string | null;
   publisherID: string | null;
   srv_id: string | null;

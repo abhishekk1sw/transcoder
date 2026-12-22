@@ -87,6 +87,7 @@ JSON_DIR = _path("JSON_DIR", BASE_DIR / "json")                  # job JSON writ
 BACKUP_JSON_DIR = _path("BACKUP_JSON_DIR", BASE_DIR / "backup_json")
 FFMPEG_LOG_DIR = _path("FFMPEG_LOG_DIR", BASE_DIR / "log")       # FFREPORT per entryid
 PACKAGING_LOG_DIR = _path("PACKAGING_LOG_DIR", "/var/www/html/packaging_logs")
+PACKAGER_VERBOSE = _int("PACKAGER_VERBOSE", 0)   # 0 = INFO lines only; 1-2 = more detail in the packager log
 SUBTITLE_DIR = _path("SUBTITLE_DIR", "/tmp")                     # converted .vtt files
 SERVER_CONFIG = _path("SERVER_CONFIG", BASE_DIR / "server_config.yaml")
 JOB_ENTRY_CSV = _path("JOB_ENTRY_CSV", BASE_DIR / "job_entry.csv")
@@ -142,6 +143,9 @@ FORCE_CPU = _bool("FORCE_CPU", False)                # route every transcode job
 # dashboard's Settings page and stored in SETTINGS_FILE, not here.
 SETTINGS_FILE = _path("SETTINGS_FILE", BASE_DIR / "settings.json")
 WEBHOOK_POLL = _int("WEBHOOK_POLL", 5)               # seconds between delivery checks
+# Failed jobs (status 5 / 404) move from query_mgr to query_failed (and query_status) once
+# the CMS has their webhook, or at once when no webhook is sent for them. webhook_sender.py does it.
+MOVE_FAILED = _bool("MOVE_FAILED", True)
 
 # --- Repackager / catchup -----------------------------------------------------
 REPACK_JOBS = _int("REPACK_JOBS", 1)

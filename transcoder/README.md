@@ -141,6 +141,20 @@ settings and press Resend. The job page shows where its webhook goes. Example `s
      "secret": "...", "enabled": true}]}}
 ```
 
+`jobqueue.archive_and_delete` copies every `query_status` column (publisherID, is_mp4, is_hls, srv_id,
+priority, error, is_packing, name, warning, sprite, sprite_duration ...) and updates the row in place when the
+same entryid is archived again. `migrations/004_query_status_key.sql` (optional) removes old duplicates and
+adds a primary key.
+
+### Failed jobs → query_failed
+
+`webhook_sender.py` moves failed jobs (status 5 / 404) out of `query_mgr` into `query_failed` (every
+column that table has) and `query_status` (every column, error code + exact error in `warning`):
+right after their webhook is delivered, or at once when no webhook is due for them. Jobs still waiting
+for delivery, or whose delivery gave up, stay in `query_mgr` until sent or Resent. The same entryid
+moved again updates its row. The dashboard's Failed page lists moved jobs ("Moved to query_failed")
+read-only. `MOVE_FAILED=false` keeps failed jobs in `query_mgr`, where they can be retried.
+
 `migrations/003_webhook.sql` adds `webhook_status`, `webhook_attempts`, `webhook_next_at`, `webhook_error`.
 
 ## publisherID

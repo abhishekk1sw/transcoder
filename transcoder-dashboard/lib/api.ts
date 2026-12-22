@@ -57,7 +57,15 @@ export function usePoll<T>(path: string | null, intervalMs: number) {
     const id = setInterval(() => {
       if (document.visibilityState === "visible") load();
     }, intervalMs);
-    return () => clearInterval(id);
+    // a hidden tab doesn't poll: refresh at once when it is shown or focused again
+    const wake = () => { if (document.visibilityState === "visible") load(); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
   }, [path, intervalMs, load]);
 
   return { data, error, loading, updatedAt, reload: load };

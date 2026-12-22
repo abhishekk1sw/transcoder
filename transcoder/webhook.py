@@ -51,7 +51,12 @@ USER_AGENT = "transcoder-webhook/1.0"
 
 # --- settings -------------------------------------------------------------------
 
+LOAD_ERROR = ""      # why the last load() fell back to the defaults (unreadable or broken settings.json)
+
+
 def load() -> dict:
+    global LOAD_ERROR
+    LOAD_ERROR = ""
     settings = dict(DEFAULTS)
     try:
         with open(config.SETTINGS_FILE) as f:
@@ -61,6 +66,7 @@ def load() -> dict:
     except FileNotFoundError:
         pass
     except (OSError, ValueError) as e:
+        LOAD_ERROR = "cannot read %s: %s" % (config.SETTINGS_FILE, e)
         log.error("Cannot read %s: %s", config.SETTINGS_FILE, e)
     return settings
 
@@ -217,6 +223,25 @@ def event_for(status) -> Optional[str]:
     except (TypeError, ValueError):
         return None
     return "done" if status == 2 else "failed" if status in (5, 404) else None
+
+
+def why_not(status, publisher_id, settings: dict) -> Optional[str]:
+    """None when a job that reached `status` is queued for delivery, else the reason it is not."""
+    event = event_for(status)
+    if event is None:
+        return "status %s is not a finished status" % status
+    if LOAD_ERROR and not settings.get("enabled"):
+        return "webhook settings unreadable (%s)" % LOAD_ERROR
+    if not settings.get("enabled"):
+        return "webhook is off"
+    if event not in settings.get("events", []):
+        return "the webhook is not set to send %s jobs" % event
+    pid = str(publisher_id or "").strip()
+    if target(settings, pid) is None:
+        if any(p["publisher_id"] == pid for p in settings.get("publishers") or []):
+            return "publisher %s is switched off in the webhook settings" % pid
+        return "no URL for publisher %s and no default URL" % (pid or "(empty publisherID)")
+    return None
 
 
 def wants(status, publisher_id=None, settings: Optional[dict] = None) -> bool:

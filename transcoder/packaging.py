@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -43,7 +45,10 @@ def build_command(job: Job, drm: bool, subtitles: List[Tuple[str, Path]],
                   separate_audio: Optional[bool] = None) -> List[str]:
     if separate_audio is None:
         separate_audio = job.separate_audio
-    args = [config.PACKAGER_DRM if drm else config.PACKAGER, "--quiet"]
+    # no --quiet: its INFO lines and "Packaging completed successfully." are the dashboard's packager log
+    args = [config.PACKAGER_DRM if drm else config.PACKAGER]
+    if config.PACKAGER_VERBOSE:
+        args.append("--v=%d" % config.PACKAGER_VERBOSE)
     default_language = job.default_audio
 
     for r in job.renditions:
@@ -91,18 +96,55 @@ def build_command(job: Job, drm: bool, subtitles: List[Tuple[str, Path]],
     return args
 
 
+def _outputs(args: List[str]) -> str:
+    """One line on what the packager wrote: playlists, segments, total size."""
+    master = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--hls_master_playlist_output"), None)
+    if not master:
+        return ""
+    folder = Path(master).parent
+    try:
+        files = [f for f in folder.iterdir() if f.is_file()]
+    except OSError:
+        return "output folder %s not readable" % folder
+    playlists = sum(1 for f in files if f.suffix == ".m3u8")
+    segments = sum(1 for f in files if f.suffix in (".ts", ".m4s", ".mp4", ".vtt", ".aac"))
+    size = sum(f.stat().st_size for f in files) / 1e6
+    return "%s: %d playlists, %d segment files, %.1f MB" % (folder, playlists, segments, size)
+
+
 def run(args: List[str], entryid: str) -> bool:
-    """Run the packager; its output goes to PACKAGING_LOG_DIR/<entryid>.log."""
-    # don't log the DRM key
-    shown = [("label=CONTENT:key_id=***" if a.startswith("label=CONTENT:") else a) for a in args]
-    log.info("packager: %s", subprocess.list2cmdline(shown))
+    """Run the packager. PACKAGING_LOG_DIR/<entryid>.log gets a header (command, with
+    the DRM key hidden), the packager's own output, and a result line, so the
+    dashboard always has something to show."""
+    shown = subprocess.list2cmdline(
+        [("label=CONTENT:key_id=***" if a.startswith("label=CONTENT:") else a) for a in args])
+    log.info("packager: %s", shown)
+    path = config.PACKAGING_LOG_DIR / ("%s.log" % entryid)
+    started = time.time()
     try:
         config.PACKAGING_LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(config.PACKAGING_LOG_DIR / ("%s.log" % entryid), "w") as out:
-            code = subprocess.call(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    except OSError as e:
-        log.error("Cannot run packager for %s: %s", entryid, e)
-        return False
+        with open(path, "w") as out:
+            out.write("# %s  packaging %s\n# %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), entryid, shown))
+            out.flush()
+            try:
+                code = subprocess.call(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            except OSError as e:
+                out.write("Cannot start the packager %s: %s\n" % (args[0], e))
+                log.error("Cannot run packager for %s: %s", entryid, e)
+                return False
+            took = time.time() - started
+            out.write("# %s  exit code %s after %.1f s\n" % (datetime.now().strftime("%H:%M:%S"), code, took))
+            if code == 0:
+                summary = _outputs(args)
+                if summary:
+                    out.write("# %s\n" % summary)
+    except OSError as e:                 # log folder not writable: run without a log file
+        log.error("Cannot write %s (%s); running the packager without a log", path, e)
+        try:
+            code = subprocess.call(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except OSError as e2:
+            log.error("Cannot run packager for %s: %s", entryid, e2)
+            return False
     if code != 0:
         log.error("Packager exited %s for %s", code, entryid)
     return code == 0

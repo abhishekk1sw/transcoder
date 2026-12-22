@@ -68,6 +68,29 @@ def deliver(row: dict, settings: dict) -> None:
         log.warning("%s: delivery attempt %d failed (%s), retrying in %ds", entryid, attempt, detail, wait)
 
 
+_move_paused_until = 0.0
+
+
+def move_failed() -> int:
+    """Move failed jobs that are finished with (webhook sent, or none due) to query_failed."""
+    global _move_paused_until
+    if not config.MOVE_FAILED or time.time() < _move_paused_until:
+        return 0
+    moved = 0
+    for entryid in jobqueue.failed_ready_to_move():
+        try:
+            status = jobqueue.archive_and_delete(entryid)
+        except Exception:
+            log.exception("%s: could not move to query_failed; trying again in 5 minutes", entryid)
+            _move_paused_until = time.time() + 300
+            break
+        if status is not None:
+            moved += 1
+            log.info("%s: failed (status %s), moved to query_failed and query_status, removed from query_mgr",
+                     entryid, status)
+    return moved
+
+
 def run_once() -> int:
     settings = webhook.load()
     if not (settings["enabled"] and webhook.has_any_url(settings)):
@@ -89,7 +112,9 @@ if __name__ == "__main__":
              ",".join(s["events"]) or "none", s["delete_after_delivery"])
     while True:
         try:
-            if not run_once():
+            sent = run_once()
+            move_failed()
+            if not sent:
                 time.sleep(config.WEBHOOK_POLL)
         except Exception:
             log.exception("webhook loop error")

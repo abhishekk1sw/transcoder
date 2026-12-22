@@ -27,6 +27,8 @@ function Jobs() {
   const publisher = params.get("publisherID") ?? "";
   const error = params.get("error") ?? "";
   const page = Math.max(0, parseInt(params.get("page") ?? "0", 10) || 0);
+  // failed jobs move to query_failed once the CMS has them: "moved" lists those (from query_status)
+  const source = group === "failed" && params.get("source") !== "queue" ? "archive" : "";
 
   const [search, setSearch] = useState(q);
   const [pub, setPub] = useState(publisher);
@@ -44,6 +46,7 @@ function Jobs() {
   if (q) query.set("q", q);
   if (publisher) query.set("publisherID", publisher);
   if (error) query.set("error", error);
+  if (source) query.set("source", source);
   const { data, error: loadError, updatedAt, reload } = usePoll<JobList>(`jobs?${query}`, group === "running" ? 3000 : 8000);
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE)) : 1;
 
@@ -60,7 +63,7 @@ function Jobs() {
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-sm">
           {GROUPS.map((g) => (
-            <button key={g.key} onClick={() => set({ group: g.key })}
+            <button key={g.key} onClick={() => set({ group: g.key, source: "" })}
               className={`rounded-md px-3 py-1.5 ${group === g.key ? "bg-slate-900 font-medium text-white" : "text-slate-600 hover:text-slate-900"}`}>
               {g.label}
             </button>
@@ -82,6 +85,22 @@ function Jobs() {
           )}
         </form>
       </div>
+
+      {group === "failed" && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
+            {[["", "Moved to query_failed"], ["queue", "Still in queue"]].map(([key, label]) => (
+              <button key={key} onClick={() => set({ source: key })}
+                className={`rounded-md px-3 py-1 ${(source === "archive") === (key === "") ? "bg-slate-100 font-medium text-slate-900" : "text-slate-500 hover:text-slate-800"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-slate-500">
+            {source ? "Failed jobs leave the queue once their webhook is sent (or at once when none is due)." : "Failed jobs waiting for their webhook, or whose delivery gave up."}
+          </span>
+        </div>
+      )}
 
       {loadError && !data && <ErrorBanner message={loadError} onRetry={reload} />}
 

@@ -223,8 +223,45 @@ def stats(environ) -> Response:
     })
 
 
+ARCHIVE_LIST = ["entryid", "name", "publisherID", "srv_id", "status", "warning", "created_at", "started_at",
+                "finished_at", "duration", "is_packing"]
+
+
+def _from_archive(row: dict) -> dict:
+    """A query_status row shaped like a query_mgr job: warning holds the error code, then the detail."""
+    code, _, detail = (row.pop("warning", None) or "").partition("\n")
+    row.update(error=code.strip(), error_detail=detail.strip() or None,
+               stage="done" if row.get("status") == Status.DONE else "moved", worker="",
+               webhook_status="sent", webhook_attempts=0, archived=True)
+    return row
+
+
+def archived_jobs(q: dict) -> Response:
+    """Failed jobs moved out of query_mgr (read from query_status, which holds every column)."""
+    where, args = ["status IN (5, 404)"], []
+    if q.get("q"):
+        where.append("(entryid LIKE %s OR name LIKE %s)")
+        args += ["%" + q["q"] + "%"] * 2
+    for param in ("publisherID", "srv_id"):
+        if q.get(param):
+            where.append("%s=%%s" % param)
+            args.append(q[param])
+    if q.get("error"):
+        where.append("warning LIKE %s")
+        args.append(q["error"] + "%")
+    limit = min(int(q["limit"]) if q.get("limit", "").isdigit() else 50, 500)
+    offset = int(q["offset"]) if q.get("offset", "").isdigit() else 0
+    clause = " WHERE " + " AND ".join(where)
+    total = int(db.fetch_value("SELECT COUNT(*) FROM query_status" + clause, args, 0))
+    rows = _rows("SELECT %s FROM query_status%s ORDER BY created_at DESC LIMIT %%s OFFSET %%s"
+                 % (", ".join(ARCHIVE_LIST), clause), args + [limit, offset], ARCHIVE_LIST)
+    return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_from_archive(r) for r in rows]})
+
+
 def jobs(environ) -> Response:
     q = _query(environ)
+    if q.get("source") == "archive":
+        return archived_jobs(q)
     where, args = [], []
     if q.get("group") in GROUPS:
         statuses = GROUPS[q["group"]]
@@ -252,6 +289,24 @@ def jobs(environ) -> Response:
     return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_with_progress(r) for r in rows]})
 
 
+def archived_job_detail(entryid: str) -> Response:
+    """A job no longer in query_mgr: delivered and deleted (done), or moved to query_failed
+    (failed). Read-only view from query_status."""
+    columns = ARCHIVE_LIST + ["sprite", "sprite_duration"]
+    rows = _rows("SELECT %s FROM query_status WHERE entryid=%%s LIMIT 1" % ", ".join(columns), (entryid,), columns)
+    if not rows:
+        return _error("job %s not found" % entryid, "404 Not Found")
+    row = _from_archive(rows[0])
+    row.update(source_seconds=_source_seconds(entryid) or None, progress=None, webhook_next_at=None, webhook_error=None)
+    if row.get("error_detail"):
+        row["error_detail"] = diagnostics.mask_secrets(row["error_detail"])
+    logs = [{"kind": "ffmpeg", "file": p.name, "size": p.stat().st_size} for p in diagnostics.ffmpeg_logs(entryid)]
+    pk = diagnostics.packager_log(entryid)
+    if pk.exists():
+        logs.append({"kind": "packager", "file": pk.name, "size": pk.stat().st_size})
+    return _json({"job": row, "settings": _job_settings(entryid), "logs": logs, "can_retry": False})
+
+
 def _job_settings(entryid: str) -> Optional[dict]:
     try:
         data = load_raw(entryid)
@@ -275,7 +330,7 @@ def job_detail(environ, entryid: str) -> Response:
     columns = LIST_COLUMNS + ["error_detail", "sprite", "sprite_duration", "webhook_next_at", "webhook_error"]
     rows = _rows("SELECT %s FROM query_mgr WHERE entryid=%%s" % ", ".join(columns), (entryid,), columns)
     if not rows:
-        return _error("job %s not found" % entryid, "404 Not Found")
+        return archived_job_detail(entryid)
     row = _with_progress(rows[0])
     row["source_seconds"] = _source_seconds(entryid) or None
     # Jobs that failed before error_detail existed: read the logs now

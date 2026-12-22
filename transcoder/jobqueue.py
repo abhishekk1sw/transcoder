@@ -1,9 +1,12 @@
 """query_mgr operations: the job queue every worker shares."""
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from typing import List, Optional
 
 import db
+
+log = logging.getLogger(__name__)
 
 
 def next_entry(status: int) -> Optional[str]:
@@ -65,25 +68,36 @@ def set_status(entryid: str, status: int, error: Optional[str] = None,
         if value is not None:
             fields.append(column + "=%s")
             params.append(value)
-    if _webhook_wanted(status, entryid=entryid):
+    reason = _webhook_reason(status, entryid=entryid)
+    if reason is None:
         fields.append("webhook_status='pending', webhook_attempts=0, webhook_next_at=NULL, webhook_error=NULL")
+    elif reason:          # a finished job that is not queued: keep the reason for the dashboard
+        fields.append("webhook_status='', webhook_error=%s")
+        params.append("Not queued: " + reason)
     params.append(entryid)
     db.execute("UPDATE query_mgr SET %s WHERE entryid=%%s" % ", ".join(fields), params)
 
 
-def _webhook_wanted(status, entryid: Optional[str] = None, publisher_id=None) -> bool:
-    """Queue the job for webhook delivery as it finishes: only when the job's
-    publisher has a URL (its own or the default). Never breaks the job."""
+def _webhook_reason(status, entryid: Optional[str] = None, publisher_id=None) -> Optional[str]:
+    """None = queue the finished job for webhook delivery; a text = why it is not queued;
+    "" = not a finished status (nothing to record). Never breaks the job."""
     try:
         import webhook
-        settings = webhook.load()
-        if not webhook.wants(status, None, settings):        # webhook off / event not wanted / no URL at all
-            return False
+        if webhook.event_for(status) is None:
+            return ""
         if publisher_id is None and entryid is not None:
             publisher_id = db.fetch_value("SELECT publisherID FROM query_mgr WHERE entryid=%s", (entryid,)) or ""
-        return webhook.wants(status, publisher_id, settings)
-    except Exception:
-        return False
+        reason = webhook.why_not(status, publisher_id, webhook.load())
+        if reason:
+            log.info("%s: finished (status %s), webhook not queued: %s", entryid or "", status, reason)
+        return reason
+    except Exception as e:
+        log.exception("%s: webhook check failed", entryid or "")
+        return "webhook check failed: %s" % e
+
+
+def _webhook_wanted(status, entryid: Optional[str] = None, publisher_id=None) -> bool:
+    return _webhook_reason(status, entryid, publisher_id) is None
 
 
 def set_started(entryid: str, started_at: str, worker: str = "") -> None:
@@ -150,13 +164,95 @@ def webhook_resend(entryid: str) -> int:
                       " webhook_next_at=NULL WHERE entryid=%s AND status IN (2, 5, 404)", (entryid,))
 
 
-def archive_and_delete(entryid: str) -> None:
-    """Copy the row to query_status, then remove it from query_mgr."""
-    db.execute(
-        "INSERT INTO query_status (entryid, created_at, started_at, finished_at, status, duration, taas_status)"
-        " SELECT entryid, created_at, started_at, finished_at, status, duration, status"
-        " FROM query_mgr WHERE entryid=%s"
-        " ON DUPLICATE KEY UPDATE created_at=VALUES(created_at), started_at=VALUES(started_at),"
-        " finished_at=VALUES(finished_at)",
-        (entryid,))
+ARCHIVE_COLUMNS = ["entryid", "publisherID", "created_at", "started_at", "finished_at", "status", "is_mp4",
+                   "is_hls", "duration", "srv_id", "priority", "error", "is_packing", "name", "warning",
+                   "taas_status", "sprite", "sprite_duration"]
+WARNING_MAX = 20000          # query_status.warning is TEXT (64 KB)
+
+
+def _int_or_none(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def archive_row(entryid: str) -> Optional[dict]:
+    """The query_status row for a query_mgr job (None when the job is not in query_mgr).
+
+    query_status.error is an int, query_mgr.error a code ('TF', 'SNF' ...): error is
+    1 for a failed job (status 5 / 404) and 0 otherwise; the code and the exact error
+    go in warning. taas_status repeats the status, as the old code did."""
+    import diagnostics
+    row = db.fetch_one(
+        "SELECT entryid, publisherID, created_at, started_at, finished_at, status, is_mp4, is_hls, duration,"
+        " srv_id, priority, error, is_packing, name, sprite, sprite_duration, error_detail"
+        " FROM query_mgr WHERE entryid=%s", (entryid,))
+    if not row:
+        return None
+    (eid, publisher, created, started, finished, status, is_mp4, is_hls, duration, srv_id, priority,
+     code, is_packing, name, sprite, sprite_duration, detail) = row
+    status = _int_or_none(status)
+    code = str(code or "").strip()
+    warning = "\n".join(x for x in (code, diagnostics.mask_secrets(detail) if detail else "") if x) or None
+    return {
+        "entryid": eid, "publisherID": publisher or None, "created_at": created, "started_at": started,
+        "finished_at": finished, "status": status, "is_mp4": _int_or_none(is_mp4), "is_hls": _int_or_none(is_hls),
+        "duration": duration, "srv_id": srv_id, "priority": _int_or_none(priority) or 0,
+        "error": 1 if status in (5, 404) else 0, "is_packing": _int_or_none(is_packing) or 0, "name": name,
+        "warning": warning[:WARNING_MAX] if warning else None, "taas_status": None if status is None else str(status),
+        "sprite": _int_or_none(sprite), "sprite_duration": None if sprite_duration in (None, "") else str(sprite_duration),
+    }
+
+
+FAILED_STATUSES = (5, 404)
+_columns_cache: dict = {}
+
+
+def table_columns(table: str) -> List[str]:
+    """Column names of a table in this database (cached per process)."""
+    if table not in _columns_cache:
+        rows = db.fetch_all("SELECT COLUMN_NAME FROM information_schema.COLUMNS"
+                            " WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION", (table,))
+        _columns_cache[table] = [r[0] for r in rows]
+    return _columns_cache[table]
+
+
+def _upsert(table: str, row: dict, columns: List[str]) -> None:
+    """One row per entryid: update it when there, else insert. Needs no unique key."""
+    columns = [c for c in columns if c in row]
+    values = [row[c] for c in columns]
+    if db.fetch_one("SELECT 1 FROM %s WHERE entryid=%%s LIMIT 1" % table, (row["entryid"],)):
+        rest = [c for c in columns if c != "entryid"]
+        db.execute("UPDATE %s SET %s WHERE entryid=%%s" % (table, ", ".join("%s=%%s" % c for c in rest)),
+                   [row[c] for c in rest] + [row["entryid"]])
+    else:
+        db.execute("INSERT INTO %s (%s) VALUES (%s)" % (table, ", ".join(columns), ", ".join(["%s"] * len(columns))),
+                   values)
+
+
+def archive_and_delete(entryid: str) -> Optional[int]:
+    """Copy the job to query_status with every column; a failed job (status 5 / 404) also to
+    query_failed (every column that table has) when MOVE_FAILED is on. Then remove it from
+    query_mgr. The same entryid archived again updates its rows in place, never adds a second.
+    Returns the job's status, or None when it was not in query_mgr."""
+    import config
+    row = archive_row(entryid)
+    if row is None:
+        return None
+    _upsert("query_status", row, ARCHIVE_COLUMNS)
+    if row["status"] in FAILED_STATUSES and config.MOVE_FAILED:
+        wanted = table_columns("query_failed")
+        if not wanted:
+            raise RuntimeError("table query_failed not found in %s" % config.DB_NAME)
+        _upsert("query_failed", row, wanted)
     db.execute("DELETE FROM query_mgr WHERE entryid=%s", (entryid,))
+    return row["status"]
+
+
+def failed_ready_to_move(limit: int = 50) -> List[str]:
+    """Failed jobs the CMS has been told about, or that get no webhook: these move to
+    query_failed now. Jobs still waiting for (or giving up on) a webhook stay in query_mgr."""
+    rows = db.fetch_all("SELECT entryid FROM query_mgr WHERE status IN (5, 404)"
+                        " AND COALESCE(webhook_status, '') IN ('', 'sent') ORDER BY entryid LIMIT %s", (limit,))
+    return [r[0] for r in rows]

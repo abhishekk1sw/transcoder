@@ -34,6 +34,11 @@ export default function JobPage() {
       </div>
 
       {error && !data && <ErrorBanner message={error} onRetry={reload} />}
+      {error && data && /not found/i.test(error) && (
+        <div className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 ring-1 ring-amber-200">
+          This job is no longer in the queue (finished and removed). What&apos;s below is the last state seen.
+        </div>
+      )}
       {!data ? <Skeleton className="h-64" /> : <Detail d={data} reload={reload} />}
     </div>
   );
@@ -88,9 +93,11 @@ function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
           </div>
         </div>
 
-        <div className="mt-5">
-          <StageStepper job={job} sprite={settings?.sprite ?? false} />
-        </div>
+        {(!job.archived || job.status === 2) && (
+          <div className="mt-5">
+            <StageStepper job={job} sprite={settings?.sprite ?? false} />
+          </div>
+        )}
         {running && job.stage === "transcoding" && (
           <div className="mt-4 max-w-md">
             <div className="mb-1 flex justify-between text-xs text-slate-600">
@@ -111,7 +118,18 @@ function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
           <Field label="Video length" value={seconds(job.duration || job.source_seconds)} />
           {job.sprite ? <Field label="Sprite" value={`${job.sprite} frames, every ${job.sprite_duration}s`} /> : null}
         </dl>
-        <WebhookRow job={job} target={d.webhook_target} reload={reload} />
+        {job.archived ? (
+          <div className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200">
+            {job.status === 2 ? (
+              <>Finished and delivered to the CMS, then moved from the queue to <span className="font-mono">query_status</span> (&ldquo;delete finished jobs after delivery&rdquo;).</>
+            ) : (
+              <>Moved to <span className="font-mono">query_failed</span> (and <span className="font-mono">query_status</span>) after it failed:
+              no longer in the queue, so it can&apos;t be retried here. Submit it again from the CMS.</>
+            )}
+          </div>
+        ) : (
+          <WebhookRow job={job} target={d.webhook_target} reload={reload} />
+        )}
       </Card>
 
       <ErrorPanel job={job} />
@@ -203,7 +221,9 @@ function WebhookRow({ job, target, reload }: { job: JobDetail["job"]; target?: W
   };
 
   const text = {
-    "": "Not sent (when the job finished the webhook was off, not set for this event, or had no URL for this publisher)",
+    "": job.webhook_error?.startsWith("Not queued: ")
+      ? `Not sent: ${job.webhook_error.slice(12)} when the job finished`
+      : "Not sent (when the job finished the webhook was off, not set for this event, or had no URL for this publisher)",
     pending: job.webhook_attempts
       ? `Retrying: ${job.webhook_attempts} attempt${job.webhook_attempts > 1 ? "s" : ""} failed${job.webhook_next_at ? `, next at ${job.webhook_next_at}` : ""}`
       : "Waiting to be sent",
@@ -235,7 +255,7 @@ function WebhookRow({ job, target, reload }: { job: JobDetail["job"]; target?: W
           )}
         </div>
       )}
-      {job.webhook_error && state !== "sent" && (
+      {job.webhook_error && state !== "sent" && state !== "" && (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] text-rose-100">{job.webhook_error}</pre>
       )}
     </div>
