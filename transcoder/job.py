@@ -93,6 +93,8 @@ class Job:
     default_audio: str = ""
     sprite_enabled: bool = False
     is_drm: bool = False
+    # set by storage.start(): MP4 and HLS output go to this local folder first (S3 mounts)
+    work_root: Optional[str] = None
 
     def profile_problem(self) -> str:
         """Why there are no renditions, from the job JSON's profile (for the error text)."""
@@ -161,12 +163,21 @@ class Job:
         return bool(self.drm.get("key") and self.drm.get("kid"))
 
     @property
-    def mp4_dir(self) -> str:
+    def dest_mp4_dir(self) -> str:
         return "%s/mp4" % self.dest_path
 
     @property
-    def hls_dir(self) -> str:
+    def dest_hls_dir(self) -> str:
         return "%s/hls/%s" % (self.dest_path, self.entryid)
+
+    @property
+    def mp4_dir(self) -> str:
+        """Where this job writes its MP4s now: the destination, or the local work folder."""
+        return "%s/mp4" % self.work_root if self.work_root else self.dest_mp4_dir
+
+    @property
+    def hls_dir(self) -> str:
+        return "%s/hls/%s" % (self.work_root, self.entryid) if self.work_root else self.dest_hls_dir
 
     def rendition_mp4(self, vbr: int) -> str:
         return "%s/%s_%s.mp4" % (self.mp4_dir, self.entryid, vbr)

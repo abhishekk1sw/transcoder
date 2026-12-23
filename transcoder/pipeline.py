@@ -28,6 +28,7 @@ import jobqueue
 import media
 import packaging
 import subtitles
+import storage
 import thumbnails
 from job import Job, load_job
 from statuses import ErrorCode, Status
@@ -112,7 +113,15 @@ class _Run:
             if not thumbnails.make_sprite(job):
                 self.note("Sprite failed (job continues)", "See transcoding.log for %s" % self.entryid)
 
+        if job.work_root:                     # staged locally (S3 mount): copy to the destination
+            self.stage("uploading")
+            problems = storage.publish(job)
+            if problems:
+                self.packaged = False
+                self.note("Could not copy the output to %s" % job.dest_path, "\n".join(problems), fatal=True)
+
     def finish(self) -> None:
+        storage.cleanup(self.job)
         status, error = final_status(self.transcoded, self.packaged, self.subs)
         duration = media.duration(self.job.video_url) if (self.job and self.transcoded) else ""
         minutes = int((time.time() - self.t0) / 60)
@@ -136,6 +145,7 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
             run.note("No renditions to encode", job.profile_problem(), fatal=True)
             run.finish()
             return
+        storage.start(job)
         if gpu is None:
             info = media.probe(job.video_url)
             commands = encode.cpu_commands(job, info)
@@ -199,6 +209,8 @@ def run_repackage(entryid: str) -> None:
     run.transcoded = True      # renditions already exist
     try:
         run.job = job = load_job(entryid)
+        if job.renditions:
+            storage.start(job, need_existing_mp4=True)
         missing = _missing_renditions(job) if job.renditions else [job.profile_problem()]
         if missing:
             run.stage("packaging")
@@ -218,17 +230,25 @@ def run_catchup(entryid: str) -> None:
     packaged, job, detail = False, None, None
     try:
         job = load_job(entryid)
+        storage.start(job)
         jobqueue.set_stage(entryid, "thumbnail")
         thumbnails.make_thumbnail(job, job.video_url)
         jobqueue.set_stage(entryid, "packaging")
         packaged = packaging.package(job, subtitles=[], drm=False, separate_audio=False)
+        if packaged and job.work_root:
+            problems = storage.publish(job)
+            if problems:
+                packaged = False
+                detail = "== Could not copy the output to %s ==\n%s" % (job.dest_path, "\n".join(problems))
         if packaged:
             _delete_catchup_sources(entryid)
-        else:
+        elif detail is None:
             detail = "== Shaka Packager failed ==\n" + diagnostics.packager_error(entryid)   # masked
     except Exception:
         log.exception("%s: catchup job crashed", entryid)
         detail = "== catchup job crashed ==\n" + traceback.format_exc()
+    finally:
+        storage.cleanup(job)
     jobqueue.set_status(entryid, Status.DONE if packaged else Status.FAILED, ErrorCode.NONE,
                         duration=media.duration(job.video_url) if job else "",
                         name=job.name if job else None, error_detail=detail, finished_at=_clock(),

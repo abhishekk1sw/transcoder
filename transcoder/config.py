@@ -87,6 +87,12 @@ JSON_DIR = _path("JSON_DIR", BASE_DIR / "json")                  # job JSON writ
 BACKUP_JSON_DIR = _path("BACKUP_JSON_DIR", BASE_DIR / "backup_json")
 FFMPEG_LOG_DIR = _path("FFMPEG_LOG_DIR", BASE_DIR / "log")       # FFREPORT per entryid
 PACKAGING_LOG_DIR = _path("PACKAGING_LOG_DIR", "/var/www/html/packaging_logs")
+# Output on an S3 / FUSE mount: write MP4s and HLS to LOCAL_WORK_DIR, then copy them over.
+# auto = only when dest_path is on a FUSE mount; always; never.
+STAGE_OUTPUT = _str("STAGE_OUTPUT", "auto").lower()
+LOCAL_WORK_DIR = _path("LOCAL_WORK_DIR", BASE_DIR / "work")
+if STAGE_OUTPUT not in ("auto", "always", "never"):
+    _bad("STAGE_OUTPUT", STAGE_OUTPUT, "auto, always or never")
 PACKAGER_VERBOSE = _int("PACKAGER_VERBOSE", 0)   # 0 = INFO lines only; 1-2 = more detail in the packager log
 SUBTITLE_DIR = _path("SUBTITLE_DIR", "/tmp")                     # converted .vtt files
 SERVER_CONFIG = _path("SERVER_CONFIG", BASE_DIR / "server_config.yaml")

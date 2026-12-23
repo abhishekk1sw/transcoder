@@ -146,6 +146,15 @@ priority, error, is_packing, name, warning, sprite, sprite_duration ...) and upd
 same entryid is archived again. `migrations/004_query_status_key.sql` (optional) removes old duplicates and
 adds a primary key.
 
+### Output on an S3 mount
+
+S3 mounts can only write a file from start to end, so ffmpeg's `+faststart` (and the packager's
+and chunked mode's work files) fail there: "Unable to re-open ... output file for shifting data".
+With `STAGE_OUTPUT=auto` (default) a job whose `dest_path` is on a FUSE mount writes its MP4s and
+HLS under `LOCAL_WORK_DIR/<entryid>/`, then `storage.publish` copies them to `dest_path` (stage
+"uploading" on the dashboard) and deletes the local copy. A copy error fails the job with `PF` and
+the exact file and error. `always` / `never` force it on or off.
+
 ### Failed jobs → query_failed
 
 `webhook_sender.py` moves failed jobs (status 5 / 404) out of `query_mgr` into `query_failed` (every
