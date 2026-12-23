@@ -1,9 +1,10 @@
 """Read ffmpeg / packager logs: exact error lines and live progress."""
 from __future__ import annotations
 
+import glob
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import config
 
@@ -39,12 +40,25 @@ def tail_lines(path: Path, lines: int = 200) -> List[str]:
     return [l for l in text.split("\n") if l.strip()][-lines:]
 
 
+def _log_label(entryid: str, path: Path) -> Optional[Tuple[str, int]]:
+    """(rendition label or '', pass) for <entryid>[_<vbr>][_pass1].log, else None."""
+    rest = path.stem[len(entryid):]
+    passno = 2
+    if rest.endswith("_pass1"):
+        rest, passno = rest[:-6], 1
+    if rest == "":
+        return "", passno
+    if rest.startswith("_") and rest[1:].isdigit():
+        return rest[1:], passno
+    return None
+
+
 def ffmpeg_logs(entryid: str) -> List[Path]:
-    """<entryid>.log (single run) or <entryid>_<vbr>.log (parallel CPU mode)."""
+    """<entryid>.log (single run) or <entryid>_<vbr>.log (parallel CPU mode), plus the
+    pass-1 reports <..>_pass1.log of two-pass encodes."""
     d = config.FFMPEG_LOG_DIR
-    single = d / ("%s.log" % entryid)
-    per_rendition = sorted(p for p in d.glob("%s_*.log" % entryid) if p.stem[len(entryid) + 1:].isdigit())
-    return ([single] if single.exists() else []) + per_rendition
+    found = [p for p in d.glob("%s*.log" % glob.escape(entryid)) if _log_label(entryid, p)]
+    return sorted(found, key=lambda p: (_log_label(entryid, p)[0], _log_label(entryid, p)[1]))
 
 
 def packager_log(entryid: str) -> Path:
@@ -89,12 +103,21 @@ def progress(entryid: str, duration_seconds: float) -> Optional[float]:
             return None
     if not duration_seconds or duration_seconds <= 0:
         return None
-    values = []
-    for path in ffmpeg_logs(entryid):
+    def pct(path: Path) -> float:
         matches = TIME.findall(tail_text(path, 64 * 1024))
-        if matches:
-            h, m, s = matches[-1]
-            values.append(min(100.0, (int(h) * 3600 + int(m) * 60 + float(s)) / duration_seconds * 100))
+        if not matches:
+            return 0.0
+        h, m, s = matches[-1]
+        return min(100.0, (int(h) * 3600 + int(m) * 60 + float(s)) / duration_seconds * 100)
+
+    per_label = {}                       # label -> {pass: percent}
+    for path in ffmpeg_logs(entryid):
+        label, passno = _log_label(entryid, path)
+        per_label.setdefault(label, {})[passno] = pct(path)
+    values = []
+    for passes in per_label.values():
+        if 1 in passes:                  # two-pass: each pass is half the work
+            values.append(passes[1] / 2 + passes.get(2, 0.0) / 2)
         else:
-            values.append(0.0)
+            values.append(passes.get(2, 0.0))
     return round(min(values), 1) if values else None

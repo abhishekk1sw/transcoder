@@ -98,6 +98,11 @@ The message repeats every `LIMIT_LOG_EVERY` seconds (300) while files wait. Each
   Each chunk decodes from the source with a frame-exact seek, so open-GOP sources lose no frames.
   Fastest on 32+ cores and for long files. Code: `chunked.py`.
 - `CPU_MODE=auto` (default): parallel on 16+ cores, single below (never chunked).
+- Two-pass (`CPU_TWO_PASS=true`, default) applies to every CPU mode. In single and parallel mode
+  each rendition runs pass 1 (stats only, report `<entryid>[_<vbr>]_pass1.log`) then pass 2 (the MP4),
+  renditions still side by side; stats files live in `LOCAL_WORK_DIR/<entryid>/2pass/`. Average =
+  ladder bitrate, peaks up to `CPU_PEAK_RATIO` x. The dashboard counts each pass as half the progress.
+  Check a file with `strings x.mp4 | grep -o "rc=[a-z0-9]*"`: `rc=2pass`; one-pass shows `rc=cbr`.
 - `CPU_CRF=21` switches the ladder to capped CRF: same max bitrate, better quality per bit.
 
 ## Dashboard API and error tracking

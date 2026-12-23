@@ -15,6 +15,7 @@ import csv
 import glob
 import logging
 import os
+import shutil
 import time
 import traceback
 from datetime import datetime
@@ -161,12 +162,16 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
         log.info("%s: transcoding on %s, %d renditions", entryid,
                  "CPU (%s)" % encode.cpu_mode() if gpu is None else "GPU %s" % gpu, len(job.renditions))
         encode.prepare_output_dirs(job)
-        (config.FFMPEG_LOG_DIR / ("%s.chunks" % entryid)).unlink(missing_ok=True)   # stale progress
+        # reports and progress of an earlier run would mix with this one
+        (config.FFMPEG_LOG_DIR / ("%s.chunks" % entryid)).unlink(missing_ok=True)
+        for old in diagnostics.ffmpeg_logs(entryid):
+            old.unlink(missing_ok=True)
         if gpu is None and encode.cpu_mode() == "chunked":
             import chunked
             run.transcoded = chunked.encode(job, info)
         else:
             run.transcoded = encode.run_ffmpeg_many(commands, entryid)
+            shutil.rmtree(encode.passlog_dir(job), ignore_errors=True)     # two-pass stats
         if not run.transcoded:
             run.note("ffmpeg failed", diagnostics.ffmpeg_error(entryid), fatal=True)
         else:

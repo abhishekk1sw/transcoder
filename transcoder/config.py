@@ -133,7 +133,7 @@ CPU_PRESET = _str("CPU_PRESET", "medium")
 #            parallel (two-pass when CPU_TWO_PASS), then joined: best on many cores
 # auto     = parallel on 16+ cores, single below that (never picks chunked)
 CPU_MODE = _str("CPU_MODE", "auto")
-CPU_TWO_PASS = _bool("CPU_TWO_PASS", True)          # chunked mode: two-pass x264
+CPU_TWO_PASS = _bool("CPU_TWO_PASS", True)          # two-pass x264 in every CPU mode (not with CPU_CRF)
 CPU_CHUNK_SECONDS = _int("CPU_CHUNK_SECONDS", 60)   # rounded to a whole number of GOPs
 CPU_CHUNK_THREADS = _int("CPU_CHUNK_THREADS", 4)    # x264 threads per chunk encoder
 CPU_PEAK_RATIO = float(os.environ.get("CPU_PEAK_RATIO", "1.5"))   # chunked: maxrate = bitrate x this

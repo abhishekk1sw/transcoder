@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import threading
+from datetime import datetime
 import time
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -110,32 +111,114 @@ def join_command(job: Job, r: Rendition, concat_list: Path, audio: Optional[Path
 
 # --- running --------------------------------------------------------------------------
 
+def _last_progress(path: Path) -> dict:
+    """The newest block of an ffmpeg -progress file: frame, fps, speed, out_time_us ..."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 1024))
+            text = f.read().decode(errors="replace")
+    except OSError:
+        return {}
+    block = text.rsplit("progress=", 1)[0] if text.rstrip().endswith(("continue", "end")) else text
+    values = {}
+    for line in block.splitlines()[-14:]:
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _num(value, default=0.0) -> float:
+    try:
+        return float(str(value).rstrip("x"))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clock_time(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    return "%dm%02ds" % (seconds // 60, seconds % 60) if seconds >= 60 else "%ds" % seconds
+
+
 class _Runner:
-    """Runs ffmpeg commands from many threads; stops everything once one fails."""
+    """Runs ffmpeg commands from many threads; stops everything once one fails.
+
+    Writes a running summary to FFMPEG_LOG_DIR/<entryid>.log (the log the dashboard
+    shows): the plan, one line per finished task with its fps and speed, and every
+    STATUS_EVERY seconds the tasks running now, overall progress and an ETA."""
+
+    STATUS_EVERY = 10
 
     def __init__(self, entryid: str, work: Path):
         self.entryid, self.work = entryid, work
         self.failed = threading.Event()
         self.lock = threading.Lock()
         self.procs: set = set()
+        self.running: dict = {}            # task name -> (started, progress file)
         self.done = 0
         self.total = 0
+        self.started = time.time()
         self.progress_file = config.FFMPEG_LOG_DIR / ("%s.chunks" % entryid)
+        self.summary = config.FFMPEG_LOG_DIR / ("%s.log" % entryid)
+        self.stop_status = threading.Event()
+
+    def write(self, line: str, new: bool = False) -> None:
+        """Add a '# ' line to the summary log (skipped by the error finder, blue on the dashboard)."""
+        stamp = datetime.now().strftime("%H:%M:%S")
+        try:
+            with self.lock, open(self.summary, "w" if new else "a") as f:
+                f.write("# %s  %s\n" % (stamp, line))
+        except OSError:
+            pass
+
+    def status_loop(self) -> None:
+        while not self.stop_status.wait(self.STATUS_EVERY):
+            with self.lock:
+                running = dict(self.running)
+                done, total = self.done, self.total
+            parts, fps_sum = [], 0.0
+            for name, (_, prog) in sorted(running.items()):
+                p = _last_progress(prog)
+                fps = _num(p.get("fps"))
+                fps_sum += fps
+                speed = p.get("speed", "").strip()
+                parts.append("%s frame %s, %.0f fps%s" % (name, p.get("frame", "0"), fps,
+                                                          ", %s" % speed if speed and speed != "N/A" else ""))
+            elapsed = time.time() - self.started
+            eta = " · ETA %s" % _clock_time(elapsed / done * (total - done)) if done else ""
+            self.write("progress %d/%d tasks · %s elapsed%s · %d running, %.0f fps total%s"
+                       % (done, total, _clock_time(elapsed), eta, len(running), fps_sum,
+                          (": " + "; ".join(parts)) if parts else ""))
 
     def run(self, args: List[str], logname: str) -> None:
         if self.failed.is_set():
             raise TaskFailed("cancelled")
         logfile = self.work / "logs" / ("%s.log" % logname)
+        prog = self.work / "logs" / ("%s.progress" % logname)
         env = dict(os.environ, FFREPORT="file=%s:level=32" % logfile)
+        args = [args[0], "-progress", str(prog), "-nostats"] + list(args[1:])   # live fps / speed
+        started = time.time()
         p = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with self.lock:
             self.procs.add(p)
+            self.running[logname] = (started, prog)
         try:
             code = p.wait()
         finally:
             with self.lock:
                 self.procs.discard(p)
+                self.running.pop(logname, None)
+        if code == 0:
+            took = time.time() - started
+            last = _last_progress(prog)
+            frames = int(_num(last.get("frame")))
+            media_s = _num(last.get("out_time_us")) / 1e6
+            rate = last.get("bitrate", "")
+            self.write("done %-18s %6.1fs  %s%s  %.1fx realtime%s" % (
+                logname, took, "%d frames, %.0f fps" % (frames, frames / took) if frames and took else "",
+                "" if frames else "%.1fs of media" % media_s,
+                media_s / took if took else 0, ", %s" % rate if rate and rate != "N/A" else ""))
         if code != 0 and not self.failed.is_set():
             self.failed.set()
             self._report_failure(logfile, logname)
@@ -147,9 +230,9 @@ class _Runner:
     def _report_failure(self, logfile: Path, logname: str) -> None:
         """The dashboard and error capture read FFMPEG_LOG_DIR/<entryid>.log."""
         try:
-            target = config.FFMPEG_LOG_DIR / ("%s.log" % self.entryid)
             text = logfile.read_text(errors="replace") if logfile.exists() else ""
-            target.write_text("chunked encode task %s failed\n%s" % (logname, text))
+            with self.lock, open(self.summary, "a") as f:     # the summary stays above the failure
+                f.write("chunked encode task %s failed\n%s" % (logname, text))
         except OSError:
             pass
         log.error("%s: chunk task %s failed (see %s)", self.entryid, logname, logfile)
@@ -196,6 +279,12 @@ def encode(job: Job, info: Optional[dict]) -> bool:
     tasks = [(r, c) for r in sorted(job.renditions, key=lambda r: -r.width * r.height) for c in chunks]
     runner.total = len(tasks) + len(abrs) + len(job.renditions)
     runner.progress_file.write_text("0 %d\n" % runner.total)
+    runner.write("chunked %s: %d chunks x %d renditions = %d video tasks%s, %d encoders x %d threads, %.0fs chunks,"
+                 " source %.1fs at %s fps" % ("two-pass" if two_pass else "one-pass", len(chunks), len(job.renditions),
+                 len(tasks), " (each pass 1 + pass 2)" if two_pass else "", parallel, threads,
+                 config.CPU_CHUNK_SECONDS, duration, job.fps), new=True)
+    status = threading.Thread(target=runner.status_loop, daemon=True)
+    status.start()
     log.info("%s: chunked %s, %d chunks x %d renditions = %d tasks, %d encoders x %d threads, %.0fs chunks",
              entryid, "two-pass" if two_pass else "one-pass", len(chunks), len(job.renditions), len(tasks),
              parallel, threads, chunks[0][2] / fps)
@@ -240,9 +329,13 @@ def encode(job: Job, info: Optional[dict]) -> bool:
         log.error("%s: chunked encode failed: %s", entryid, e)
         return False
     finally:
+        runner.stop_status.set()
         runner.stop_all()
         if not config.CPU_CHUNK_KEEP:
             shutil.rmtree(work, ignore_errors=True)
 
-    log.info("%s: chunked encode done in %.0fs", entryid, time.time() - t0)
+    took = time.time() - t0
+    runner.write("chunked encode done in %s: %.1fs of video x %d renditions, %.2fx realtime overall"
+                 % (_clock_time(took), duration, len(job.renditions), duration / took if took else 0))
+    log.info("%s: chunked encode done in %.0fs", entryid, took)
     return True
