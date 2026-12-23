@@ -150,8 +150,43 @@ def run(args: List[str], entryid: str) -> bool:
     return code == 0
 
 
+def check_output(job: Job) -> Optional[str]:
+    """None when the master playlist exists and lists at least one variant, else what is wrong."""
+    master = Path(job.hls_dir) / "a.m3u8"
+    try:
+        text = master.read_text(errors="replace")
+    except OSError as e:
+        return "the packager exited 0 but wrote no master playlist %s (%s)" % (master, e.strerror or e)
+    variants = text.count("#EXT-X-STREAM-INF")
+    if not variants:
+        return "the master playlist %s lists no video variants (#EXT-X-STREAM-INF)" % master
+    return None
+
+
 def package(job: Job, subtitles: List[Tuple[str, Path]], drm: Optional[bool] = None,
             separate_audio: Optional[bool] = None) -> bool:
     drm = job.is_drm if drm is None else drm
     log.info("%s: packaging (%s)", job.entryid, "DRM" if drm else "clear")
-    return run(build_command(job, drm, subtitles, separate_audio), job.entryid)
+    if not job.renditions:
+        # the packager exits 0 with no inputs and writes nothing: never report that as packaged
+        _write_log(job.entryid, "No renditions to package: %s" % job.profile_problem())
+        log.error("%s: no renditions to package", job.entryid)
+        return False
+    if not run(build_command(job, drm, subtitles, separate_audio), job.entryid):
+        return False
+    problem = check_output(job)
+    if problem:
+        _write_log(job.entryid, problem, append=True)
+        log.error("%s: %s", job.entryid, problem)
+        return False
+    return True
+
+
+def _write_log(entryid: str, line: str, append: bool = False) -> None:
+    """Add a line to the job's packager log (shown on the dashboard)."""
+    try:
+        config.PACKAGING_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.PACKAGING_LOG_DIR / ("%s.log" % entryid), "a" if append else "w") as out:
+            out.write(line + "\n")
+    except OSError:
+        pass

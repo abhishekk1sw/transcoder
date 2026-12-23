@@ -130,6 +130,12 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
     run = _Run(entryid, config.JOB_ENTRY_CSV, "cpu" if gpu is None else "gpu%s" % gpu)
     try:
         run.job = job = load_job(entryid)
+        if not job.renditions:
+            run.stage("transcoding")
+            log.error("%s: no renditions to encode", entryid)
+            run.note("No renditions to encode", job.profile_problem(), fatal=True)
+            run.finish()
+            return
         if gpu is None:
             info = media.probe(job.video_url)
             commands = encode.cpu_commands(job, info)
@@ -154,10 +160,30 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
         if not run.transcoded:
             run.note("ffmpeg failed", diagnostics.ffmpeg_error(entryid), fatal=True)
         else:
-            run.post_process(job.video_url)
+            missing = _missing_renditions(job)
+            if missing:
+                run.transcoded = False
+                run.note("Encoder finished but renditions are missing", "\n".join(missing), fatal=True)
+            else:
+                run.post_process(job.video_url)
     except Exception:
         run.crashed("transcode job")
     run.finish()
+
+
+def _missing_renditions(job) -> list:
+    """Rendition MP4s that are missing or empty after encoding (or before repackaging)."""
+    out = []
+    for r in job.renditions:
+        path = Path(job.rendition_mp4(r.vbr))
+        try:
+            size = path.stat().st_size
+        except OSError:
+            out.append("%s: not found" % path)
+            continue
+        if size == 0:
+            out.append("%s: empty (0 bytes)" % path)
+    return out
 
 
 def run_gpu_transcode(entryid: str, gpu: int) -> None:
@@ -173,8 +199,13 @@ def run_repackage(entryid: str) -> None:
     run.transcoded = True      # renditions already exist
     try:
         run.job = job = load_job(entryid)
-        top = job.top_rendition
-        run.post_process(job.rendition_mp4(top.vbr) if top else job.video_url)
+        missing = _missing_renditions(job) if job.renditions else [job.profile_problem()]
+        if missing:
+            run.stage("packaging")
+            run.transcoded = False
+            run.note("Nothing to repackage", "\n".join(missing), fatal=True)
+        else:
+            run.post_process(job.rendition_mp4(job.top_rendition.vbr))
     except Exception:
         run.crashed("repackage job")
     run.finish()

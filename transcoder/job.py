@@ -94,9 +94,28 @@ class Job:
     sprite_enabled: bool = False
     is_drm: bool = False
 
+    def profile_problem(self) -> str:
+        """Why there are no renditions, from the job JSON's profile (for the error text)."""
+        try:
+            hls = self.raw["profile"][0]["hls"]
+        except (KeyError, IndexError, TypeError):
+            return "json/%s.json has no profile[0].hls list (keys: %s)" % (
+                self.entryid, ", ".join(sorted(self.raw)) or "none")
+        if not hls:
+            return "json/%s.json has an empty profile[0].hls list: the CMS sent no renditions" % self.entryid
+        lines = ["json/%s.json profile[0].hls has %d entr%s, none usable (an entry needs vbr, abr, width"
+                 " and a height that isn't empty):" % (self.entryid, len(hls), "y" if len(hls) == 1 else "ies")]
+        for h in hls[:10]:
+            lines.append("  " + ", ".join("%s=%r" % (k, h.get(k)) for k in ("vbr", "abr", "width", "height")))
+        return "\n".join(lines)
+
     @classmethod
     def from_json(cls, data: dict) -> "Job":
-        renditions = [Rendition.from_json(h) for h in data["profile"][0]["hls"] if h.get("height") != ""]
+        try:
+            hls = data["profile"][0]["hls"] or []
+        except (KeyError, IndexError, TypeError):
+            hls = []            # no renditions: the pipeline fails the job with profile_problem()
+        renditions = [Rendition.from_json(h) for h in hls if isinstance(h, dict) and h.get("height") not in ("", None)]
         return cls(
             raw=data,
             entryid=str(data["entryid"]),
