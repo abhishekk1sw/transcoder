@@ -93,6 +93,8 @@ class Job:
     default_audio: str = ""
     sprite_enabled: bool = False
     is_drm: bool = False
+    is_aes: bool = False          # AES-128 HLS encryption (clear jobs only; DRM wins)
+    publisher_id: str = ""
     # set by storage.start(): MP4 and HLS output go to this local folder first (S3 mounts)
     work_root: Optional[str] = None
 
@@ -138,6 +140,8 @@ class Job:
             default_audio="" if is_blank(data.get("audioDefualt")) else str(data["audioDefualt"]),
             sprite_enabled=str(data.get("sprite_tag", "0")) == "1",
             is_drm=str(data.get("is_drm", "")) == "1",
+            is_aes=str(data.get("is_aes", "")).lower() in ("1", "true"),
+            publisher_id=str(data.get("publisherID") or ""),
         )
 
     # --- derived values -------------------------------------------------------

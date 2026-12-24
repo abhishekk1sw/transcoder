@@ -93,6 +93,7 @@ export type JobSettings = {
   file_type: string;
   catchup: string;
   is_drm: boolean;
+  is_aes?: boolean;
   drm_kid: string | null;
   subtitles: string | null;
   audio_tracks: string | null;

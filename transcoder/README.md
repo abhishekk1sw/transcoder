@@ -151,6 +151,16 @@ priority, error, is_packing, name, warning, sprite, sprite_duration ...) and upd
 same entryid is archived again. `migrations/004_query_status_key.sql` (optional) removes old duplicates and
 adds a primary key.
 
+### AES-128 HLS encryption
+
+A job with `"is_aes": 1` in its JSON (and no DRM) is packaged clear by Shaka, then `aes.py`
+encrypts every TS / AAC segment whole (AES-128-CBC) and adds
+`#EXT-X-KEY:METHOD=AES-128,URI="<AES_KEY_URI>",IV=0x...` to each media playlist (subtitles stay
+clear). One random key + IV per video, kept in `AES_KEY_DIR/<entryid>.key|.iv` (mode 600) and
+reused by a repackage. The webhook carries `"aes": {"method", "key_uri", "key", "iv"}`; the CMS
+receiver saves the key to its own `AES_KEY_DIR` for the key server. Keys never go to logs or the
+dashboard. `AES_KEY_URI` is required (`{entryid}`, `{publisherID}`); without it the job fails `PF`.
+
 ### Output on an S3 mount
 
 S3 mounts can only write a file from start to end, so ffmpeg's `+faststart` (and the packager's

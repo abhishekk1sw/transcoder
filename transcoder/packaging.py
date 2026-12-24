@@ -172,6 +172,13 @@ def package(job: Job, subtitles: List[Tuple[str, Path]], drm: Optional[bool] = N
         _write_log(job.entryid, "No renditions to package: %s" % job.profile_problem())
         log.error("%s: no renditions to package", job.entryid)
         return False
+    aes_wanted = job.is_aes and not drm
+    if job.is_aes and drm:
+        log.warning("%s: is_aes and is_drm both set: DRM used, no AES-128", job.entryid)
+    if aes_wanted and not config.AES_KEY_URI:
+        _write_log(job.entryid, "AES-128 asked (is_aes) but AES_KEY_URI is not set in .env")
+        log.error("%s: is_aes but AES_KEY_URI not set", job.entryid)
+        return False
     if not run(build_command(job, drm, subtitles, separate_audio), job.entryid):
         return False
     problem = check_output(job)
@@ -179,6 +186,15 @@ def package(job: Job, subtitles: List[Tuple[str, Path]], drm: Optional[bool] = N
         _write_log(job.entryid, problem, append=True)
         log.error("%s: %s", job.entryid, problem)
         return False
+    if aes_wanted:
+        import aes
+        count, problems = aes.encrypt_output(job, job.publisher_id)
+        if problems:
+            _write_log(job.entryid, "AES-128 encryption failed:\n" + "\n".join(problems), append=True)
+            log.error("%s: AES-128 encryption failed: %s", job.entryid, problems[0])
+            return False
+        _write_log(job.entryid, "# AES-128: %d segments encrypted, key URI %s"
+                   % (count, aes.key_uri(job.entryid, job.publisher_id)), append=True)
     return True
 
 

@@ -320,6 +320,7 @@ def _job_settings(entryid: str) -> Optional[dict]:
         "ratio": data.get("ratio"), "resolution": "%sx%s" % (data.get("coded_width", "?"), data.get("coded_height", "?")),
         "file_type": data.get("file_type"), "catchup": data.get("catchup", ""),
         "is_drm": str(data.get("is_drm", "")) == "1", "drm_kid": drm.get("kid"),     # never expose the key
+        "is_aes": str(data.get("is_aes", "")).lower() in ("1", "true"),
         "subtitles": data.get("srtPath"), "audio_tracks": data.get("audioPath"),
         "default_audio": data.get("audioDefualt"), "sprite": str(data.get("sprite_tag", "")) == "1",
         "renditions": [{k: h.get(k) for k in ("vbr", "abr", "width", "height", "vprofile", "vlevel")} for h in hls],

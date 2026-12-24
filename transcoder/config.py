@@ -93,6 +93,10 @@ STAGE_OUTPUT = _str("STAGE_OUTPUT", "auto").lower()
 LOCAL_WORK_DIR = _path("LOCAL_WORK_DIR", BASE_DIR / "work")
 if STAGE_OUTPUT not in ("auto", "always", "never"):
     _bad("STAGE_OUTPUT", STAGE_OUTPUT, "auto, always or never")
+# AES-128 HLS encryption for jobs with "is_aes": 1. Key URL put in the playlists:
+# {entryid} and {publisherID} are filled in, e.g. https://api.example.com/hls-keys/{entryid}.key
+AES_KEY_URI = _str("AES_KEY_URI", "")
+AES_KEY_DIR = _path("AES_KEY_DIR", BASE_DIR / "keys")      # <entryid>.key / .iv, mode 600
 PACKAGER_VERBOSE = _int("PACKAGER_VERBOSE", 0)   # 0 = INFO lines only; 1-2 = more detail in the packager log
 SUBTITLE_DIR = _path("SUBTITLE_DIR", "/tmp")                     # converted .vtt files
 SERVER_CONFIG = _path("SERVER_CONFIG", BASE_DIR / "server_config.yaml")

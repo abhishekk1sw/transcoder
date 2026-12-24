@@ -306,6 +306,13 @@ def build_payload(row: dict) -> dict:
     hls = (data.get("profile") or [{}])[0].get("hls", [])
     thumb_url = data.get("thumbUrl")
     payload["drm"] = str(data.get("is_drm", "")) == "1"
+    payload["aes"] = None
+    if not payload["drm"] and str(data.get("is_aes", "")).lower() in ("1", "true") and event == "done":
+        import aes
+        saved = aes.load_key(entryid)
+        if saved:   # the CMS stores this and serves the key at key_uri; send over HTTPS
+            payload["aes"] = {"method": "AES-128", "key_uri": aes.key_uri(entryid, payload["publisherID"]),
+                              "key": saved[0].hex(), "iv": saved[1].hex()}
     if event == "done":
         payload["output"] = {
             "hls": "%s/hls/%s/a.m3u8" % (dest, entryid),

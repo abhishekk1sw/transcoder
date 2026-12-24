@@ -26,6 +26,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
+# webhook settings saved from the dashboard (holds the signing secret)
+transcoder/settings.json
+
 # runtime data written by the services:
 # job JSON from /add, its backup, ffmpeg FFREPORT logs, job/stream CSVs
 transcoder/json/
@@ -73,3 +76,9 @@ yarn-error.log*
 *~
 .DS_Store
 Thumbs.db
+
+# AES-128 keys (one per video): never commit
+transcoder/keys/
+keys/
+*.key
+*.iv

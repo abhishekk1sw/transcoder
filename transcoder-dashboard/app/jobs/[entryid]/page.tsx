@@ -75,6 +75,7 @@ function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
               <StatusBadge status={job.status} />
               <ErrorCodeBadge code={job.error} />
               {settings?.is_drm && <Badge tone="violet">DRM</Badge>}
+              {settings?.is_aes && !settings?.is_drm && <Badge tone="violet">AES-128</Badge>}
               {String(job.is_packing) === "1" && <Badge>Repackage</Badge>}
             </div>
             {job.name && <div className="text-sm text-slate-700">{job.name}</div>}
