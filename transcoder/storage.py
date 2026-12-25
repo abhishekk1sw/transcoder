@@ -71,6 +71,7 @@ def start(job, need_existing_mp4: bool = False) -> Optional[Path]:
         for r in job.renditions:
             src = Path(dest_mp4) / Path(job.rendition_mp4(r.vbr)).name
             if src.exists():
+                log.info("%s: copying %s for repackaging", job.entryid, src)
                 shutil.copyfile(src, job.rendition_mp4(r.vbr))
     return work
 

@@ -217,6 +217,18 @@ def run_repackage(entryid: str) -> None:
         if job.renditions:
             storage.start(job, need_existing_mp4=True)
         missing = _missing_renditions(job) if job.renditions else [job.profile_problem()]
+        if missing and job.renditions:
+            # name the real destination (not the local staging copy) and show what is there
+            dest = Path(job.dest_mp4_dir)
+            missing = ["%s: not found" % (dest / Path(job.rendition_mp4(r.vbr)).name) for r in job.renditions
+                       if not (dest / Path(job.rendition_mp4(r.vbr)).name).exists()] or missing
+            try:
+                found = sorted(p.name for p in dest.glob("%s_*.mp4" % entryid))
+            except OSError:
+                found = []
+            missing.append("Rendition MP4s of %s in %s: %s" % (entryid, dest, ", ".join(found) if found else "none"))
+            missing.append("A repackage (is_packaging=1) needs the MP4s of an earlier transcode with the same"
+                           " profile bitrates; send it as a normal transcode (is_packaging=0) instead.")
         if missing:
             run.stage("packaging")
             run.transcoded = False
