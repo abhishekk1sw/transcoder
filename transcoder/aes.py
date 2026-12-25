@@ -49,7 +49,11 @@ def key_for(entryid: str) -> Tuple[bytes, bytes]:
     if saved:
         return saved
     config.AES_KEY_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(config.AES_KEY_DIR, 0o700)
+    try:
+        os.chmod(config.AES_KEY_DIR, 0o700)
+    except OSError:              # S3 / FUSE mounts don't do permissions: keys there aren't protected
+        log.warning("cannot restrict %s (S3 or other mount?): keep AES_KEY_DIR on local disk",
+                    config.AES_KEY_DIR)
     key, iv = os.urandom(16), os.urandom(16)
     key_file, iv_file = key_paths(entryid)
     for path, data in ((key_file, key), (iv_file, iv.hex().encode())):
@@ -89,7 +93,10 @@ def encrypt_output(job, publisher_id: str = "") -> Tuple[int, List[str]]:
     Returns (segments encrypted, problems). Must run on freshly packaged output."""
     if not config.AES_KEY_URI:
         return 0, ["AES_KEY_URI is not set in .env, so players would have no key URL"]
-    key, iv = key_for(job.entryid)
+    try:
+        key, iv = key_for(job.entryid)
+    except OSError as e:
+        return 0, ["cannot save the AES key in AES_KEY_DIR=%s: %s" % (config.AES_KEY_DIR, e)]
     uri = key_uri(job.entryid, publisher_id)
     tag = '#EXT-X-KEY:METHOD=AES-128,URI="%s",IV=0x%s' % (uri, iv.hex())
     hls = Path(job.hls_dir)
