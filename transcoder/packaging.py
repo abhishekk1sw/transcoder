@@ -175,8 +175,8 @@ def package(job: Job, subtitles: List[Tuple[str, Path]], drm: Optional[bool] = N
     aes_wanted = job.is_aes and not drm
     if job.is_aes and drm:
         log.warning("%s: is_aes and is_drm both set: DRM used, no AES-128", job.entryid)
-    if aes_wanted and not config.AES_KEY_URI:
-        _write_log(job.entryid, "AES-128 asked (is_aes) but AES_KEY_URI is not set in .env")
+    if aes_wanted and not (config.AES_KEY_URI or config.AES_KEY_IN_HLS):
+        _write_log(job.entryid, "AES-128 asked (is_aes) but neither AES_KEY_URI nor AES_KEY_IN_HLS is set in .env")
         log.error("%s: is_aes but AES_KEY_URI not set", job.entryid)
         return False
     if not run(build_command(job, drm, subtitles, separate_audio), job.entryid):

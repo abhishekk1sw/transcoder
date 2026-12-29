@@ -97,6 +97,10 @@ if STAGE_OUTPUT not in ("auto", "always", "never"):
 # {entryid} and {publisherID} are filled in, e.g. https://api.example.com/hls-keys/{entryid}.key
 AES_KEY_URI = _str("AES_KEY_URI", "")
 AES_KEY_DIR = _path("AES_KEY_DIR", BASE_DIR / "keys")      # <entryid>.key / .iv, mode 600
+# Also put the key file in the HLS folder next to the .m3u8 files (name below, {entryid} filled in).
+# With AES_KEY_URI empty, the playlists then point at that file by its relative name.
+AES_KEY_IN_HLS = _bool("AES_KEY_IN_HLS", False)
+AES_KEY_FILE_NAME = _str("AES_KEY_FILE_NAME", "{entryid}.key")
 PACKAGER_VERBOSE = _int("PACKAGER_VERBOSE", 0)   # 0 = INFO lines only; 1-2 = more detail in the packager log
 SUBTITLE_DIR = _path("SUBTITLE_DIR", "/tmp")                     # converted .vtt files
 SERVER_CONFIG = _path("SERVER_CONFIG", BASE_DIR / "server_config.yaml")

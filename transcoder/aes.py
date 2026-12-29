@@ -11,6 +11,11 @@ raw 16 bytes, what a key server returns) and <entryid>.iv (hex), mode 600. A rep
 reuses them, so the key URL players already have keeps working. The webhook sends key,
 IV and URI to the CMS, which must serve the key at AES_KEY_URI (to signed-in viewers).
 Keys are never written to logs or shown on the dashboard.
+
+AES_KEY_IN_HLS=true also writes the key into the HLS folder (AES_KEY_FILE_NAME, default
+<entryid>.key), copied to the destination with the playlists. With AES_KEY_URI empty the
+playlists use that relative name. Anyone who can fetch the playlists can then fetch the
+key, so protect the HLS folder (e.g. CloudFront signed cookies) if that matters.
 """
 from __future__ import annotations
 
@@ -63,8 +68,21 @@ def key_for(entryid: str) -> Tuple[bytes, bytes]:
     return key, iv
 
 
+def hls_key_name(entryid: str) -> str:
+    """File name of the key copy in the HLS folder (AES_KEY_IN_HLS)."""
+    name = os.path.basename(config.AES_KEY_FILE_NAME.format(entryid=entryid)) or "%s.key" % entryid
+    return name
+
+
 def key_uri(entryid: str, publisher_id: str = "") -> str:
-    return config.AES_KEY_URI.format(entryid=entryid, publisherID=publisher_id or "")
+    """AES_KEY_URI, or the key file's relative name when the key sits next to the playlists."""
+    if config.AES_KEY_URI:
+        return config.AES_KEY_URI.format(entryid=entryid, publisherID=publisher_id or "")
+    return hls_key_name(entryid) if config.AES_KEY_IN_HLS else ""
+
+
+def uri_configured() -> bool:
+    return bool(config.AES_KEY_URI) or config.AES_KEY_IN_HLS
 
 
 def _encrypt_file(path: Path, key: bytes, iv: bytes) -> None:
@@ -91,8 +109,8 @@ def encrypt_output(job, publisher_id: str = "") -> Tuple[int, List[str]]:
     """Encrypt every media segment in job.hls_dir and add #EXT-X-KEY to its playlist.
 
     Returns (segments encrypted, problems). Must run on freshly packaged output."""
-    if not config.AES_KEY_URI:
-        return 0, ["AES_KEY_URI is not set in .env, so players would have no key URL"]
+    if not uri_configured():
+        return 0, ["AES_KEY_URI is not set in .env (nor AES_KEY_IN_HLS), so players would have no key URL"]
     try:
         key, iv = key_for(job.entryid)
     except OSError as e:
@@ -122,6 +140,12 @@ def encrypt_output(job, publisher_id: str = "") -> Tuple[int, List[str]]:
         playlist.write_text("\n".join(lines) + "\n")
     if not done and not problems:
         problems.append("no TS / AAC segments found in %s" % hls)
+    if not problems and config.AES_KEY_IN_HLS:
+        # a copy next to the playlists; published with them (anyone who can read the HLS folder gets it)
+        try:
+            (hls / hls_key_name(job.entryid)).write_bytes(key)
+        except OSError as e:
+            problems.append("cannot write the key file into %s: %s" % (hls, e))
     if not problems:
         log.info("%s: AES-128: encrypted %d segments, key URI %s", job.entryid, done, uri)
     return done, problems
