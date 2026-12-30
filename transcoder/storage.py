@@ -9,7 +9,8 @@ When staging is on, a job writes its MP4s and HLS output under LOCAL_WORK_DIR/<e
 and publish() copies the finished files to the real destination with plain sequential
 writes (deleting an old file of the same name first, as S3 mounts don't overwrite in place).
 
-STAGE_OUTPUT: auto (stage when dest_path is on a FUSE mount), always, never.
+STAGE_OUTPUT: auto (stage when dest_path is on a FUSE mount that can't re-open files, such as
+mountpoint-s3; s3fs is written directly), always, never.
 """
 from __future__ import annotations
 
@@ -22,6 +23,10 @@ from typing import List, Optional
 import config
 
 log = logging.getLogger(__name__)
+
+
+# FUSE mounts that behave like a normal disk for our writes (re-open, rename, overwrite)
+DIRECT_FSTYPES = ("fuse.s3fs",)
 
 
 def mount_of(path: str) -> tuple:
@@ -49,7 +54,9 @@ def should_stage(dest_path: str) -> bool:
     if mode == "never":
         return False
     point, fstype = mount_of(dest_path)
-    return fstype.startswith("fuse")          # fuse.s3fs, fuse.mountpoint-s3, fuse.goofys, fuse.rclone ...
+    if fstype in DIRECT_FSTYPES:
+        return False      # s3fs can re-open and rename files: ffmpeg and the packager write there directly
+    return fstype.startswith("fuse")          # mountpoint-s3 ("fuse"), goofys, rclone ...
 
 
 def start(job, need_existing_mp4: bool = False) -> Optional[Path]:
@@ -120,5 +127,6 @@ def publish(job) -> List[str]:
 
 
 def cleanup(job) -> None:
-    if job is not None and job.work_root and not config.CPU_CHUNK_KEEP:
-        shutil.rmtree(job.work_root, ignore_errors=True)
+    """Remove the job's local work folder (staged output, chunk files, two-pass stats)."""
+    if job is not None and not config.CPU_CHUNK_KEEP:
+        shutil.rmtree(job.work_root or (config.LOCAL_WORK_DIR / job.entryid), ignore_errors=True)

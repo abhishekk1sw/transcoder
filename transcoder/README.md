@@ -160,15 +160,32 @@ clear). One random key + IV per video, kept in `AES_KEY_DIR/<entryid>.key|.iv` (
 reused by a repackage. The webhook carries `"aes": {"method", "key_uri", "key", "iv"}`; the CMS
 receiver saves the key to its own `AES_KEY_DIR` for the key server. Keys never go to logs or the
 dashboard. `AES_KEY_URI` is required (`{entryid}`, `{publisherID}`); without it the job fails `PF`.
+`AES_KEY_IN_HLS=true` also writes the key next to the `.m3u8` files (`AES_KEY_FILE_NAME`, default
+`{entryid}.key`); with `AES_KEY_URI` empty the playlists then use that relative name. Anyone who can
+fetch the playlist can then fetch the key, so protect the HLS path (e.g. CloudFront signed cookies).
 
 ### Output on an S3 mount
 
 S3 mounts can only write a file from start to end, so ffmpeg's `+faststart` (and the packager's
 and chunked mode's work files) fail there: "Unable to re-open ... output file for shifting data".
-With `STAGE_OUTPUT=auto` (default) a job whose `dest_path` is on a FUSE mount writes its MP4s and
+With `STAGE_OUTPUT=auto` (default) a job whose `dest_path` is on a FUSE mount that can't re-open files
+(mountpoint-s3, goofys) writes its MP4s and
 HLS under `LOCAL_WORK_DIR/<entryid>/`, then `storage.publish` copies them to `dest_path` (stage
 "uploading" on the dashboard) and deletes the local copy. A copy error fails the job with `PF` and
-the exact file and error. `always` / `never` force it on or off.
+the exact file and error. `always` / `never` force it on or off. An **s3fs** mount (`fuse.s3fs`)
+is written directly, as s3fs can re-open and rename files (mount it with `use_cache`). Chunk work
+files and two-pass stats always stay in `LOCAL_WORK_DIR`.
+
+### Upload queue (free the CPU while copying to S3)
+
+With staging on, a transcode or repackage ends at status **50 (Upload queued)** instead of 2:
+encoding and packaging are done, the local files wait in `LOCAL_WORK_DIR/<entryid>/`, and the
+CPU / GPU slot takes the next file at once. `upload_manager.py` (its own tmux pane, `UPLOAD_JOBS`
+at once, default 2) moves it to **51 (Uploading)**, copies it to `dest_path`, then sets the status
+and error code the job would have had (2 + `SNF`/`RD`/`SF`) and so triggers the webhook, or 5 /
+`PF` with the copy errors. If the upload job crashes (database down ...) the files are kept and it
+is retried, up to 3 times. `DEFER_UPLOAD=false` copies inside the transcode job as before.
+Statuses 50 and 51 don't count towards `MAX_TRANSCODE_FILES`.
 
 ### Failed jobs → query_failed
 

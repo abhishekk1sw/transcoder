@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import config
+import db
 import diagnostics
 import encode
 import jobqueue
@@ -70,6 +71,7 @@ class _Run:
         self.transcoded = self.packaged = False
         self.subs = SubtitleResult.NONE
         self.problems: List[str] = []          # human-readable notes for error_detail
+        self.defer_upload = False              # staged output goes to upload_manager.py
         self.started, self.t0 = _clock(), time.time()
         jobqueue.set_started(entryid, self.started, worker)
 
@@ -115,6 +117,9 @@ class _Run:
                 self.note("Sprite failed (job continues)", "See transcoding.log for %s" % self.entryid)
 
         if job.work_root:                     # staged locally (S3 mount): copy to the destination
+            if config.DEFER_UPLOAD and self.packaged:
+                self.defer_upload = True      # finish() queues it for upload_manager.py
+                return
             self.stage("uploading")
             problems = storage.publish(job)
             if problems:
@@ -122,11 +127,20 @@ class _Run:
                 self.note("Could not copy the output to %s" % job.dest_path, "\n".join(problems), fatal=True)
 
     def finish(self) -> None:
-        storage.cleanup(self.job)
         status, error = final_status(self.transcoded, self.packaged, self.subs)
         duration = media.duration(self.job.video_url) if (self.job and self.transcoded) else ""
         minutes = int((time.time() - self.t0) / 60)
         detail = "\n\n".join(p.lstrip("!") for p in self.problems)[:MAX_DETAIL] or None
+        if self.defer_upload and status == Status.DONE:
+            # done locally: upload_manager.py copies it to dest_path and sets the final status;
+            # this job's slot is free for the next file now
+            log.info("%s: encoded and packaged in %s min, queued for upload (error code %s)",
+                     self.entryid, minutes, error)
+            jobqueue.set_status(self.entryid, Status.UPLOAD_QUEUED, error, duration=duration,
+                                error_detail=detail, stage="upload queued")
+            _append_csv(self.csv_path, [self.entryid, self.job.created_at, self.started, _clock(), minutes])
+            return
+        storage.cleanup(self.job)
         log.info("%s: finished status=%s error=%s in %s min", self.entryid, status, error, minutes)
         try:
             jobqueue.set_status(self.entryid, status, error, duration=duration, error_detail=detail,
@@ -184,6 +198,58 @@ def _transcode(entryid: str, gpu: Optional[int]) -> None:
     except Exception:
         run.crashed("transcode job")
     run.finish()
+
+
+UPLOAD_ATTEMPTS = 3
+
+
+def run_upload(entryid: str) -> None:
+    """upload_manager.py: copy a job's staged output to dest_path, then set its final status
+    (the status and error code its transcode would have had) or PF with the copy errors.
+    If the upload job itself crashes (database down ...), the files are kept and it is queued
+    again, up to UPLOAD_ATTEMPTS times."""
+    work = config.LOCAL_WORK_DIR / entryid
+    job, finished = None, False
+    try:
+        job = load_job(entryid)
+        job.work_root = str(work)
+        error, detail = jobqueue.result_fields(entryid)
+        jobqueue.set_stage(entryid, "uploading")
+        t0 = time.time()
+        problems = storage.publish(job) if work.is_dir() else \
+            ["the local output folder %s is gone (server cleaned or restarted?): transcode again" % work]
+        if problems:
+            text = "== Could not copy the output to %s ==\n%s" % (job.dest_path, "\n".join(problems))
+            log.error("%s: upload failed: %s", entryid, problems[0])
+            jobqueue.set_status(entryid, Status.FAILED, ErrorCode.PACKAGING_FAILED,
+                                error_detail=(text + ("\n\n" + detail if detail else ""))[:MAX_DETAIL],
+                                finished_at=_clock())
+        else:
+            log.info("%s: uploaded to %s in %.0fs, finished status=2 error=%s",
+                     entryid, job.dest_path, time.time() - t0, error)
+            jobqueue.set_status(entryid, Status.DONE, error, finished_at=_clock(), stage="done")
+        finished = True
+    except Exception:
+        attempts_file = work / ".upload_attempts"
+        try:
+            attempts = int(attempts_file.read_text()) + 1 if attempts_file.exists() else 1
+            attempts_file.write_text(str(attempts))
+        except (OSError, ValueError):
+            attempts = UPLOAD_ATTEMPTS
+        log.exception("%s: upload job crashed (attempt %d of %d)", entryid, attempts, UPLOAD_ATTEMPTS)
+        try:
+            if attempts < UPLOAD_ATTEMPTS:
+                time.sleep(30)
+                jobqueue.set_status(entryid, Status.UPLOAD_QUEUED, stage="upload queued")   # try again
+            else:
+                finished = True
+                jobqueue.set_status(entryid, Status.FAILED, ErrorCode.PACKAGING_FAILED, finished_at=_clock(),
+                                    error_detail="== upload job crashed ==\n" + traceback.format_exc()[-MAX_DETAIL:])
+        except Exception:
+            log.exception("%s: cannot update the upload status; the worker restart requeues it", entryid)
+    finally:
+        if finished and not config.CPU_CHUNK_KEEP:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _missing_renditions(job) -> list:

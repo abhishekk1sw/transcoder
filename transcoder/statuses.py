@@ -19,6 +19,9 @@ class Status:
     CATCHUP_RUNNING = 31
     REPACK_QUEUED = 40
     REPACK_RUNNING = 41
+    # finished locally, waiting for / doing the copy to an S3-mounted dest_path (frees the CPU / GPU slot)
+    UPLOAD_QUEUED = 50
+    UPLOADING = 51
 
     IN_PROGRESS = (GPU_RUNNING, CPU_RUNNING, CATCHUP_RUNNING)
 

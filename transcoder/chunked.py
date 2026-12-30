@@ -13,7 +13,7 @@ Same idea as chunked_encode.sh, adapted for HLS output:
   4. join     each rendition's chunks are concatenated (stream copy) and muxed with its audio into
               <dest_path>/mp4/<entryid>_<vbr>.mp4, the same file the other modes write
 
-Work files live in <dest_path>/mp4/.chunks_<entryid>/ and are removed afterwards. Progress
+Work files live in LOCAL_WORK_DIR/<entryid>/chunks/ and are removed afterwards. Progress
 (tasks done / total) is written to FFMPEG_LOG_DIR/<entryid>.chunks for the dashboard; if a
 task fails, its ffmpeg log is copied to FFMPEG_LOG_DIR/<entryid>.log so the exact error shows.
 """
@@ -267,7 +267,8 @@ def encode(job: Job, info: Optional[dict]) -> bool:
     parallel, threads = workers()
     deint = "yadif=mode=0:deint=interlaced," if needs_deinterlace(info) else ""
     two_pass = config.CPU_TWO_PASS
-    work = Path(job.mp4_dir) / (".chunks_%s" % entryid)
+    # chunk work files always on local disk, never on an S3 mount (thousands of small files)
+    work = config.LOCAL_WORK_DIR / entryid / "chunks"
     shutil.rmtree(work, ignore_errors=True)
     (work / "logs").mkdir(parents=True)
     config.FFMPEG_LOG_DIR.mkdir(parents=True, exist_ok=True)

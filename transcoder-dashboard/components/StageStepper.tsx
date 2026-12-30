@@ -7,10 +7,11 @@ export function StageStepper({ job, sprite }: { job: Job; sprite: boolean }) {
   let steps = packageOnly ? PACKAGE_STAGES : TRANSCODE_STAGES;
   if (!sprite) steps = steps.filter((s) => s !== "sprite");
   // S3-mounted destinations: output is copied there after packaging ("uploading")
-  if (job.stage === "uploading") steps = [...steps.slice(0, -1), "uploading", "done"];
+  const uploadStep = job.stage === "uploading" || job.stage === "upload queued" || job.status === 50 || job.status === 51;
+  if (uploadStep) steps = [...steps.slice(0, -1), "uploading", "done"];
   if (job.stage === "intake") steps = ["intake", ...steps.slice(1)]; // rejected at /add or by the router
 
-  const stage = job.stage === "starting" ? steps[1] : job.stage || "queued";
+  const stage = job.stage === "starting" ? steps[1] : job.stage === "upload queued" ? "uploading" : job.stage || "queued";
   const failed = isFailed(job.status);
   const done = job.status === 2;
   const current = done ? steps.length - 1 : Math.max(0, steps.indexOf(stage));
@@ -18,7 +19,7 @@ export function StageStepper({ job, sprite }: { job: Job; sprite: boolean }) {
   return (
     <ol className="flex flex-wrap items-center gap-y-3">
       {steps.map((step, i) => {
-        const state = done || i < current ? "done" : i === current ? (failed ? "failed" : isRunning(job.status) ? "active" : "waiting") : "todo";
+        const state = done || i < current ? "done" : i === current ? (failed ? "failed" : job.status === 50 ? "waiting" : isRunning(job.status) ? "active" : "waiting") : "todo";
         const dot = {
           done: "bg-emerald-500 text-white",
           active: "bg-sky-500 text-white ring-4 ring-sky-100",

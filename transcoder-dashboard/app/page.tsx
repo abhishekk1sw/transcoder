@@ -80,8 +80,9 @@ function Body({ s }: { s: Stats }) {
                 <ProgressBar value={(s.limit.running / s.limit.max) * 100} tone={limitFull ? "amber" : "blue"} />
               </div>
             )}
-            {(["gpu", "cpu", "repack", "catchup"] as const).map((q) => {
+            {(["gpu", "cpu", "repack", "catchup", "upload"] as const).map((q) => {
               const info = s.queues[q];
+              if (!info) return null;
               return (
                 <div key={q} className="flex items-center justify-between text-sm">
                   <span className="uppercase text-slate-700">{q}</span>

@@ -12,6 +12,8 @@ export const STATUS: Record<number, { label: string; tone: Tone }> = {
   31: { label: "Catchup packaging", tone: "violet" },
   40: { label: "Repack queued", tone: "gray" },
   41: { label: "Repackaging", tone: "violet" },
+  50: { label: "Upload queued", tone: "gray" },
+  51: { label: "Uploading to S3", tone: "violet" },
   2: { label: "Done", tone: "green" },
   5: { label: "Failed", tone: "red" },
   404: { label: "File not found", tone: "red" },
@@ -69,5 +71,5 @@ export const toneClasses: Record<Tone, string> = {
   violet: "bg-violet-50 text-violet-700 ring-violet-200",
 };
 
-export const isRunning = (s: number) => s === 11 || s === 21 || s === 31 || s === 41;
+export const isRunning = (s: number) => s === 11 || s === 21 || s === 31 || s === 41 || s === 50 || s === 51;
 export const isFailed = (s: number) => s === 5 || s === 404;

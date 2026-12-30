@@ -35,8 +35,10 @@ Response = Tuple[str, str, str]
 ENTRY_ID = re.compile(r"^[\w.\-]+$")
 
 GROUPS = {
-    "queued": (Status.NEW, Status.GPU_QUEUED, Status.CPU_QUEUED, Status.CATCHUP_QUEUED, Status.REPACK_QUEUED),
-    "running": (Status.GPU_RUNNING, Status.CPU_RUNNING, Status.CATCHUP_RUNNING, Status.REPACK_RUNNING),
+    "queued": (Status.NEW, Status.GPU_QUEUED, Status.CPU_QUEUED, Status.CATCHUP_QUEUED, Status.REPACK_QUEUED,
+               Status.UPLOAD_QUEUED),
+    "running": (Status.GPU_RUNNING, Status.CPU_RUNNING, Status.CATCHUP_RUNNING, Status.REPACK_RUNNING,
+                Status.UPLOADING),
     "done": (Status.DONE,),
     "failed": (Status.FAILED, Status.NOT_FOUND),
 }
@@ -44,7 +46,7 @@ LIST_COLUMNS = ["entryid", "name", "publisherID", "srv_id", "status", "error", "
                 "created_at", "started_at", "finished_at", "duration", "is_packing", "webhook_status",
                 "webhook_attempts"]
 SERVICES = ["server.py", "file_alotter.py", "gpu_manager.py", "cpu_manager.py",
-            "repackager_manager.py", "webhook_sender.py", "catchup.py"]
+            "repackager_manager.py", "webhook_sender.py", "upload_manager.py", "catchup.py"]
 RETRYABLE = (Status.FAILED, Status.NOT_FOUND, Status.DONE)
 
 _duration_cache: Dict[str, float] = {}
@@ -192,7 +194,7 @@ def stats(environ) -> Response:
             totals[key] = float(db.fetch_value(sql, default=0))
         except Exception:
             totals[key] = None
-    running = _rows("SELECT %s FROM query_mgr WHERE status IN (11, 21, 31, 41) ORDER BY started_at"
+    running = _rows("SELECT %s FROM query_mgr WHERE status IN (11, 21, 31, 41, 50, 51) ORDER BY started_at"
                     % ", ".join(LIST_COLUMNS))
     recent_failed = _rows("SELECT %s FROM query_mgr WHERE status IN (5, 404) ORDER BY created_at DESC LIMIT 8"
                           % ", ".join(LIST_COLUMNS))
@@ -206,6 +208,7 @@ def stats(environ) -> Response:
             "cpu": {"queued": c(20), "running": c(21), "max": config.CPU_JOBS},
             "catchup": {"queued": c(30), "running": c(31), "max": config.CATCHUP_JOBS},
             "repack": {"queued": c(40), "running": c(41), "max": config.REPACK_JOBS},
+            "upload": {"queued": c(50), "running": c(51), "max": config.UPLOAD_JOBS},
             "new": {"queued": c(0)},
         },
         "limit": {"max": config.MAX_TRANSCODE_FILES, "running": c(11, 21),

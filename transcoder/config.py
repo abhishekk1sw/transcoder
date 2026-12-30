@@ -91,6 +91,10 @@ PACKAGING_LOG_DIR = _path("PACKAGING_LOG_DIR", "/var/www/html/packaging_logs")
 # auto = only when dest_path is on a FUSE mount; always; never.
 STAGE_OUTPUT = _str("STAGE_OUTPUT", "auto").lower()
 LOCAL_WORK_DIR = _path("LOCAL_WORK_DIR", BASE_DIR / "work")
+# Staged jobs: hand the upload to upload_manager.py (status 50 -> 51 -> 2) so the CPU / GPU
+# slot is free for the next file while it copies. false = upload inside the transcode job.
+DEFER_UPLOAD = _bool("DEFER_UPLOAD", True)
+UPLOAD_JOBS = _int("UPLOAD_JOBS", 2)                 # uploads at the same time
 if STAGE_OUTPUT not in ("auto", "always", "never"):
     _bad("STAGE_OUTPUT", STAGE_OUTPUT, "auto, always or never")
 # AES-128 HLS encryption for jobs with "is_aes": 1. Key URL put in the playlists:

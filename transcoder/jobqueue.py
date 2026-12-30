@@ -58,6 +58,12 @@ def requeue(from_status: int, to_status: int) -> int:
     return db.execute("UPDATE query_mgr SET status=%s WHERE status=%s", (to_status, from_status))
 
 
+def result_fields(entryid: str) -> tuple:
+    """(error code, error_detail) stored on a job: kept while it waits for its upload."""
+    row = db.fetch_one("SELECT error, error_detail FROM query_mgr WHERE entryid=%s", (entryid,))
+    return (row[0] or "", row[1]) if row else ("", None)
+
+
 def set_status(entryid: str, status: int, error: Optional[str] = None,
                duration: Optional[str] = None, name: Optional[str] = None,
                error_detail: Optional[str] = None, finished_at: Optional[str] = None,

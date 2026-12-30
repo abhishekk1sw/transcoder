@@ -44,7 +44,7 @@ export type Stats = {
   time: string;
   counts: Record<string, number>;
   groups: { queued: number; running: number; done: number; failed: number };
-  queues: { gpu: QueueInfo; cpu: QueueInfo; catchup: QueueInfo; repack: QueueInfo; new: QueueInfo };
+  queues: { gpu: QueueInfo; cpu: QueueInfo; catchup: QueueInfo; repack: QueueInfo; new: QueueInfo; upload?: QueueInfo };
   limit: { max: number; running: number; waiting: number };
   totals: { completed: number | null; failed: number | null; seconds: number | null };
   running: Job[];
