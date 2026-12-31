@@ -31,6 +31,9 @@ import media
 from job import job_json_path, load_raw
 from statuses import Status
 
+import logging
+log = logging.getLogger("api")
+
 Response = Tuple[str, str, str]
 ENTRY_ID = re.compile(r"^[\w.\-]+$")
 
@@ -94,18 +97,65 @@ def _source_seconds(entryid: str) -> float:
     return _duration_cache[entryid]
 
 
-def _json_name(entryid: str) -> str:
-    """VOD name from json/<entryid>.json, for rows added before the name was stored in query_mgr."""
+_FEATURE_CACHE: Dict[str, tuple] = {}
+
+
+def _job_json(entryid: str) -> Optional[dict]:
+    for path in (config.JSON_DIR / ("%s.json" % entryid), config.BACKUP_JSON_DIR / ("%s.json" % entryid)):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except Exception:
+            continue
+    return None
+
+
+def _flag(value) -> bool:
+    return str(value if value is not None else "").strip().lower() in ("1", "true", "yes")
+
+
+def features(entryid: str) -> Optional[dict]:
+    """What the job asks for, from its JSON: DRM, AES, audio / subtitle languages, repack, sprite.
+    Cached per file modification time, so long lists don't re-read every JSON on each poll."""
+    path = config.JSON_DIR / ("%s.json" % entryid)
+    if not path.exists():
+        path = config.BACKUP_JSON_DIR / ("%s.json" % entryid)
     try:
-        data = load_raw(entryid)
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    hit = _FEATURE_CACHE.get(entryid)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        with open(path) as f:
+            data = json.load(f)
     except Exception:
-        return ""
-    return str(data.get("name") or data.get("title") or "").strip()
+        return None
+    from job import parse_tracks
+    audio = [code for code, _ in parse_tracks(data.get("audioPath"))]
+    subs = [code for code, _ in parse_tracks(data.get("srtPath"))]
+    drm = _flag(data.get("is_drm"))
+    out = {
+        "drm": drm, "aes": _flag(data.get("is_aes")) and not drm,
+        "audio": audio, "subtitles": subs,
+        "default_audio": str(data.get("audioDefualt") or "").strip() or None,
+        "repack": _flag(data.get("is_packaging")) or _flag(data.get("repack")),
+        "sprite": _flag(data.get("sprite_tag")),
+        "name": str(data.get("name") or data.get("title") or "").strip(),
+    }
+    if len(_FEATURE_CACHE) > 5000:
+        _FEATURE_CACHE.clear()
+    _FEATURE_CACHE[entryid] = (mtime, out)
+    return out
 
 
 def _with_name(row: dict) -> dict:
-    if not (row.get("name") or "").strip() and row.get("entryid"):
-        row["name"] = _json_name(row["entryid"]) or None
+    """Add the VOD name (from the JSON when the table has none) and the job's feature summary."""
+    f = features(row["entryid"]) if row.get("entryid") else None
+    if not (row.get("name") or "").strip():
+        row["name"] = (f or {}).get("name") or None
+    row["features"] = {k: v for k, v in f.items() if k != "name"} if f else None
     return row
 
 
@@ -203,13 +253,24 @@ def stats(environ) -> Response:
     counts = {_int_status(s): int(n) for s, n in db.fetch_all("SELECT status, COUNT(*) FROM query_mgr GROUP BY status")}
     c = lambda *statuses: sum(counts.get(s, 0) for s in statuses)
     totals = {}
-    for key, sql in (("completed", "SELECT COUNT(*) FROM query_completed"),
-                     ("failed", "SELECT COUNT(*) FROM query_failed"),
-                     ("seconds", "SELECT SUM(duration) FROM query_completed")):
+    moved = " AND entryid NOT IN (SELECT entryid FROM query_mgr)"
+    for key, sql in (("completed", "SELECT COUNT(*) FROM query_status WHERE status = 2" + moved),
+                     ("failed", "SELECT COUNT(*) FROM query_status WHERE status IN (5, 404)" + moved),
+                     ("seconds", "SELECT SUM(duration + 0) FROM query_status WHERE status = 2" + moved)):
         try:
             totals[key] = float(db.fetch_value(sql, default=0))
         except Exception:
             totals[key] = None
+    # all-time = moved to query_status + still in query_mgr
+    if totals.get("completed") is not None:
+        totals["completed"] += c(Status.DONE)
+    if totals.get("failed") is not None:
+        totals["failed"] += c(*GROUPS["failed"])
+    try:
+        totals["seconds"] = (totals.get("seconds") or 0) + float(db.fetch_value(
+            "SELECT SUM(duration + 0) FROM query_mgr WHERE status = 2", default=0) or 0)
+    except Exception:
+        pass
     running = _rows("SELECT %s FROM query_mgr WHERE status IN (11, 21, 31, 41, 50, 51) ORDER BY started_at"
                     % ", ".join(LIST_COLUMNS))
     recent_failed = _rows("SELECT %s FROM query_mgr WHERE status IN (5, 404) ORDER BY created_at DESC LIMIT 8"
@@ -311,9 +372,9 @@ def _from_archive(row: dict) -> dict:
     return row
 
 
-def archived_jobs(q: dict) -> Response:
-    """Failed jobs moved out of query_mgr (read from query_status, which holds every column)."""
-    where, args = ["status IN (5, 404)"], []
+def _archive_filters(q: dict, mgr: bool):
+    """WHERE parts for one side of the done/failed list (query_mgr or query_status)."""
+    where, args = [], []
     if q.get("q"):
         where.append("(entryid LIKE %s OR name LIKE %s)")
         args += ["%" + q["q"] + "%"] * 2
@@ -322,21 +383,62 @@ def archived_jobs(q: dict) -> Response:
             where.append("%s=%%s" % param)
             args.append(q[param])
     if q.get("error"):
-        where.append("warning LIKE %s")
-        args.append(q["error"] + "%")
+        where.append("error=%s" if mgr else "warning LIKE %s")
+        args.append(q["error"] if mgr else q["error"] + "%")
+    return where, args
+
+
+FINISHED_COLUMNS = ["entryid", "name", "publisherID", "srv_id", "status", "error", "created_at", "started_at",
+                    "finished_at", "duration", "is_packing", "stage", "worker", "webhook_status", "webhook_attempts", "src"]
+
+
+def finished_jobs(q: dict, statuses: tuple, queue_only: bool = False, archive_only: bool = False) -> Response:
+    """Done or failed jobs from both tables: still in query_mgr, plus the ones already moved to
+    query_status (delivered and deleted, or moved to query_failed). Newest first."""
+    marks = ", ".join(["%s"] * len(statuses))
+    parts, args = [], []
+    if not archive_only:
+        w, a = _archive_filters(q, mgr=True)
+        parts.append("SELECT entryid, name, publisherID, srv_id, status, error, created_at, started_at, finished_at,"
+                     " duration, is_packing, stage, worker, webhook_status, webhook_attempts, 'queue' AS src"
+                     " FROM query_mgr WHERE status IN (%s)%s" % (marks, "".join(" AND " + x for x in w)))
+        args += list(statuses) + a
+    if not queue_only:
+        w, a = _archive_filters(q, mgr=False)
+        parts.append("SELECT entryid, name, publisherID, srv_id, status, warning, created_at, started_at, finished_at,"
+                     " duration, is_packing, NULL, NULL, NULL, NULL, 'archive'"
+                     " FROM query_status WHERE status IN (%s) AND entryid NOT IN (SELECT entryid FROM query_mgr)%s"
+                     % (marks, "".join(" AND " + x for x in w)))
+        args += list(statuses) + a
+    union = " UNION ALL ".join(parts)
     limit = min(int(q["limit"]) if q.get("limit", "").isdigit() else 50, 500)
     offset = int(q["offset"]) if q.get("offset", "").isdigit() else 0
-    clause = " WHERE " + " AND ".join(where)
-    total = int(db.fetch_value("SELECT COUNT(*) FROM query_status" + clause, args, 0))
-    rows = _rows("SELECT %s FROM query_status%s ORDER BY created_at DESC LIMIT %%s OFFSET %%s"
-                 % (", ".join(ARCHIVE_LIST), clause), args + [limit, offset], ARCHIVE_LIST)
-    return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_with_name(_from_archive(r)) for r in rows]})
+    try:
+        total = int(db.fetch_value("SELECT COUNT(*) FROM (%s) t" % union, args, 0))
+        rows = _rows("SELECT * FROM (%s) t ORDER BY created_at DESC LIMIT %%s OFFSET %%s" % union,
+                     args + [limit, offset], FINISHED_COLUMNS)
+    except Exception as e:
+        if queue_only:
+            raise
+        log.warning("done/failed list from query_status failed (%s); showing query_mgr only", e)
+        return finished_jobs(q, statuses, queue_only=True)
+    out = []
+    for r in rows:
+        if r.pop("src") == "archive":
+            r["warning"] = r.pop("error")
+            for k in ("stage", "worker", "webhook_status", "webhook_attempts"):
+                r.pop(k, None)
+            r = _from_archive(r)
+        out.append(_with_name(r))
+    return _json({"total": total, "limit": limit, "offset": offset, "jobs": out})
 
 
 def jobs(environ) -> Response:
     q = _query(environ)
-    if q.get("source") == "archive":
-        return archived_jobs(q)
+    # done / failed: include jobs already moved to query_status; ?source=queue = query_mgr only,
+    # ?source=archive = moved ones only
+    if q.get("group") in ("done", "failed") and q.get("source") != "queue" and not q.get("webhook"):
+        return finished_jobs(q, GROUPS[q["group"]], archive_only=q.get("source") == "archive")
     where, args = [], []
     if q.get("group") in GROUPS:
         statuses = GROUPS[q["group"]]
@@ -383,19 +485,36 @@ def archived_job_detail(entryid: str) -> Response:
 
 
 def _job_settings(entryid: str) -> Optional[dict]:
-    try:
-        data = load_raw(entryid)
-    except Exception:
+    data = _job_json(entryid)
+    if data is None:
         return None
+    from job import parse_tracks
     hls = (data.get("profile") or [{}])[0].get("hls", [])
     drm = data.get("drm") or {}
+    default_audio = str(data.get("audioDefualt") or "").strip()
+    audio = [{"lang": c, "path": p, "default": c == default_audio} for c, p in parse_tracks(data.get("audioPath"))]
+    subs = [{"lang": c, "path": p, "found": os.path.exists(p)} for c, p in parse_tracks(data.get("srtPath"))]
+    is_drm = _flag(data.get("is_drm"))
+    is_aes = _flag(data.get("is_aes")) and not is_drm
+    aes_info = None
+    if is_aes:
+        import aes
+        key_file, _ = aes.key_paths(entryid)
+        aes_info = {"key_uri": aes.key_uri(entryid, data.get("publisherID") or data.get("publisher_id") or ""),
+                    "key_saved": key_file.exists(), "key_in_hls": config.AES_KEY_IN_HLS,
+                    "method": "AES-128 (CBC, whole segment)"}
+    drm_info = None
+    if is_drm:
+        drm_info = {"kid": drm.get("kid"), "has_key": bool(drm.get("key")), "scheme": "cbcs",
+                    "systems": ["Widevine", "FairPlay"], "key_uri": "skd://%s" % drm["kid"] if drm.get("kid") else None}
     return {
+        "audio": audio, "subtitle_tracks": subs, "drm": drm_info, "aes": aes_info,
         "video_url": data.get("video_url"), "dest_path": data.get("dest_path"),
         "codec_name": data.get("codec_name"), "pix_fmt": data.get("pix_fmt"), "fps": data.get("fps"),
         "ratio": data.get("ratio"), "resolution": "%sx%s" % (data.get("coded_width", "?"), data.get("coded_height", "?")),
         "file_type": data.get("file_type"), "catchup": data.get("catchup", ""),
-        "is_drm": str(data.get("is_drm", "")) == "1", "drm_kid": drm.get("kid"),     # never expose the key
-        "is_aes": str(data.get("is_aes", "")).lower() in ("1", "true"),
+        "is_drm": is_drm, "drm_kid": drm.get("kid"),     # never expose the key
+        "is_aes": is_aes,
         "subtitles": data.get("srtPath"), "audio_tracks": data.get("audioPath"),
         "default_audio": data.get("audioDefualt"), "sprite": str(data.get("sprite_tag", "")) == "1",
         "renditions": [{k: h.get(k) for k in ("vbr", "abr", "width", "height", "vprofile", "vlevel")} for h in hls],

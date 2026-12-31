@@ -10,7 +10,7 @@ import { apiPost, usePoll } from "@/lib/api";
 import { ERROR_CODES, GROUPS } from "@/lib/status";
 import type { JobList } from "@/lib/types";
 
-const DEFAULT_COLS: Column[] = ["name", "publisher", "step", "worker", "created", "time", "length"];
+const DEFAULT_COLS: Column[] = ["name", "features", "publisher", "step", "worker", "created", "time", "length"];
 
 export default function JobsPage() {
   return <Suspense fallback={<Skeleton className="h-96" />}><Jobs /></Suspense>;
@@ -19,7 +19,14 @@ export default function JobsPage() {
 function useColumns(): [Column[], (c: Column[]) => void] {
   const [cols, setCols] = useState<Column[]>(DEFAULT_COLS);
   useEffect(() => {
-    try { const v = JSON.parse(localStorage.getItem("job-columns") || "null"); if (Array.isArray(v)) setCols(v.includes("name") || localStorage.getItem("job-columns-v") === "2" ? v : ["name", ...v]); localStorage.setItem("job-columns-v", "2"); } catch { /* ignore */ }
+    try { const v = JSON.parse(localStorage.getItem("job-columns") || "null"); if (Array.isArray(v)) {
+          const ver = localStorage.getItem("job-columns-v");
+          let c = v as Column[];
+          if (!ver && !c.includes("name")) c = ["name", ...c];
+          if (ver !== "3" && !c.includes("features")) c = [...c.slice(0, c.indexOf("name") + 1), "features", ...c.slice(c.indexOf("name") + 1)];
+          setCols(c);
+        }
+        localStorage.setItem("job-columns-v", "3"); } catch { /* ignore */ }
   }, []);
   const save = (c: Column[]) => { setCols(c); try { localStorage.setItem("job-columns", JSON.stringify(c)); } catch { /* ignore */ } };
   return [cols, save];
@@ -37,8 +44,9 @@ function Jobs() {
   const error = params.get("error") ?? "";
   const size = [25, 50, 100].includes(+(params.get("size") ?? "")) ? +(params.get("size") as string) : 50;
   const page = Math.max(0, parseInt(params.get("page") ?? "0", 10) || 0);
-  // failed jobs leave query_mgr once delivered; "moved" lists them from query_status
-  const source = group === "failed" && params.get("source") !== "queue" ? "archive" : "";
+  // done / failed include jobs already moved to query_status; source=queue / archive narrows it
+  const sourceParam = params.get("source") ?? "";
+  const source = (group === "failed" || group === "done") && (sourceParam === "queue" || sourceParam === "archive") ? sourceParam : "";
 
   const [search, setSearch] = useState(q);
   const [pub, setPub] = useState(publisher);
@@ -64,9 +72,11 @@ function Jobs() {
   const { data, error: loadError, updatedAt, reload } = usePoll<JobList>(`jobs?${query}`, group === "running" ? 3000 : 8000);
   const pages = data ? Math.max(1, Math.ceil(data.total / size)) : 1;
   const archived = source === "archive";
+  const finished = group === "failed" || group === "done";
 
   const counts: Record<string, number | null> = stats
-    ? { "": null, running: stats.groups.running, queued: stats.groups.queued, failed: stats.groups.failed, done: stats.groups.done }
+    ? { "": null, running: stats.groups.running, queued: stats.groups.queued,
+        failed: stats.totals.failed ?? stats.groups.failed, done: stats.totals.completed ?? stats.groups.done }
     : {};
   const publishers = useMemo(() => Array.from(new Set((data?.jobs ?? []).map((j) => j.publisherID).filter(Boolean))) as string[], [data]);
   const filtered = !!(q || publisher || error);
@@ -96,7 +106,7 @@ function Jobs() {
   return (
     <div className="space-y-5">
       <PageHeader title={group ? `${title} jobs` : "Jobs"}
-        description={data ? `${data.total.toLocaleString()} ${filtered ? "matching" : "total"}${archived ? " · moved to query_failed" : ""}` : "Loading…"}
+        description={data ? `${data.total.toLocaleString()} ${filtered ? "matching" : "total"}${archived ? " · moved out of the queue" : source === "queue" ? " · still in the queue" : ""}` : "Loading…"}
         actions={<UpdatedAt at={updatedAt} error={loadError} />} />
 
       <Tabs value={group} onChange={(g) => set({ group: g, source: "" })}
@@ -129,12 +139,19 @@ function Jobs() {
         </Popover>
       </div>
 
-      {group === "failed" && (
+      {finished && (
         <div className="flex flex-wrap items-center gap-3">
-          <Segmented size="sm" value={archived ? "archive" : "queue"} onChange={(v) => set({ source: v === "queue" ? "queue" : "" })}
-            options={[{ value: "archive", label: "Moved to query_failed" }, { value: "queue", label: "Still in queue", count: stats?.groups.failed ?? null }]} />
+          <Segmented size="sm" value={source || "all"} onChange={(v) => set({ source: v === "all" ? "" : v })}
+            options={[
+              { value: "all", label: "All" },
+              { value: "queue", label: "Still in queue", count: stats ? (group === "failed" ? stats.groups.failed : stats.groups.done) : null },
+              { value: "archive", label: group === "failed" ? "Moved to query_failed" : "Delivered & removed" },
+            ]} />
           <span className="text-xs text-ink-3">
-            {archived ? "Failed jobs leave the queue once their webhook is sent, or at once when none is due." : "Failed jobs waiting for their webhook, or whose delivery gave up. Retry re-queues them."}
+            {source === "queue"
+              ? group === "failed" ? "Failed jobs waiting for their webhook, or whose delivery gave up. Retry re-queues them." : "Done jobs still in query_mgr (webhook pending, or delete after delivery is off)."
+              : source === "archive" ? "Read from query_status: these left query_mgr after delivery and can't be retried here."
+              : "Jobs still in query_mgr plus the ones already moved to query_status."}
           </span>
         </div>
       )}

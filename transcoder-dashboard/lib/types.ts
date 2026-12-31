@@ -24,6 +24,13 @@ export type Job = {
   webhook_attempts?: number | null;
   webhook_next_at?: string | null;
   webhook_error?: string | null;
+  /** From the job JSON; null when the JSON is gone */
+  features?: JobFeatures | null;
+};
+
+export type JobFeatures = {
+  drm: boolean; aes: boolean; audio: string[]; subtitles: string[];
+  default_audio: string | null; repack: boolean; sprite: boolean;
 };
 
 export type QueueInfo = { queued: number; running?: number; max?: number };
@@ -100,6 +107,10 @@ export type JobSettings = {
   default_audio: string | null;
   sprite: boolean;
   renditions: Rendition[];
+  audio?: { lang: string; path: string; default: boolean }[];
+  subtitle_tracks?: { lang: string; path: string; found: boolean }[];
+  drm?: { kid: string | null; has_key: boolean; scheme: string; systems: string[]; key_uri: string | null } | null;
+  aes?: { key_uri: string; key_saved: boolean; key_in_hls: boolean; method: string } | null;
 };
 
 export type JobDetail = {

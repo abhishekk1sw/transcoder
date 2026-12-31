@@ -5,14 +5,15 @@ import { useRouter } from "next/navigation";
 import { elapsed, seconds } from "@/lib/format";
 import { isRunning } from "@/lib/status";
 import type { Job } from "@/lib/types";
+import { FeatureChips } from "./Features";
 import { CopyButton, ErrorCodeBadge, ProgressBar, StatusBadge } from "./ui";
 
-export type Column = "name" | "publisher" | "step" | "worker" | "created" | "time" | "length" | "webhook";
+export type Column = "name" | "features" | "publisher" | "step" | "worker" | "created" | "time" | "length" | "webhook";
 export const ALL_COLUMNS: { key: Column; label: string }[] = [
-  { key: "name", label: "VOD name" }, { key: "publisher", label: "Publisher" }, { key: "step", label: "Step / result" }, { key: "worker", label: "Worker" },
+  { key: "name", label: "VOD name" }, { key: "features", label: "DRM / audio / subtitles" }, { key: "publisher", label: "Publisher" }, { key: "step", label: "Step / result" }, { key: "worker", label: "Worker" },
   { key: "created", label: "Created" }, { key: "time", label: "Run time" }, { key: "length", label: "Video length" }, { key: "webhook", label: "Webhook" },
 ];
-const COMPACT: Column[] = ["name", "step", "worker", "time"];
+const COMPACT: Column[] = ["name", "features", "step", "worker", "time"];
 
 const WEBHOOK_TONE: Record<string, string> = {
   sent: "text-emerald-600 dark:text-emerald-400", pending: "text-amber-600 dark:text-amber-400", failed: "text-rose-600 dark:text-rose-400",
@@ -24,7 +25,8 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
 }) {
   const router = useRouter();
   const cols = new Set(columns ?? (compact ? COMPACT : ALL_COLUMNS.map((c) => c.key).filter((k) => k !== "webhook")));
-  const allOn = !!selected && jobs.length > 0 && jobs.every((j) => selected.has(j.entryid));
+  const selectable = jobs.filter((j) => !j.archived);
+  const allOn = !!selected && selectable.length > 0 && selectable.every((j) => selected.has(j.entryid));
   const open = (id: string) => router.push(`/jobs/${encodeURIComponent(id)}`);
 
   return (
@@ -34,13 +36,14 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
           <tr className="border-b border-line">
             {onSelect && (
               <th className="th w-10 pl-5">
-                <input type="checkbox" checked={allOn} onChange={(e) => onSelect(jobs.map((j) => j.entryid), e.target.checked)}
+                <input type="checkbox" checked={allOn} onChange={(e) => onSelect(selectable.map((j) => j.entryid), e.target.checked)}
                   className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label="Select all" />
               </th>
             )}
             <th className={`th ${onSelect ? "" : "pl-5"}`}>Entry</th>
             {cols.has("name") && <th className="th">VOD name</th>}
             <th className="th">Status</th>
+            {cols.has("features") && <th className="th">Features</th>}
             {cols.has("publisher") && <th className="th">Publisher</th>}
             {cols.has("step") && <th className="th">Step / result</th>}
             {cols.has("worker") && <th className="th">Worker</th>}
@@ -59,8 +62,8 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
                 className={`group cursor-pointer transition ${on ? "bg-brand/[0.05]" : "hover:bg-sunken/60"}`}>
                 {onSelect && (
                   <td className="td pl-5" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={!!on} onChange={(e) => onSelect([j.entryid], e.target.checked)}
-                      className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label={`Select ${j.entryid}`} />
+                    {!j.archived && <input type="checkbox" checked={!!on} onChange={(e) => onSelect([j.entryid], e.target.checked)}
+                      className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label={`Select ${j.entryid}`} />}
                   </td>
                 )}
                 <td className={`td whitespace-nowrap ${onSelect ? "" : "pl-5"}`}>
@@ -77,6 +80,7 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
                   </td>
                 )}
                 <td className="td"><StatusBadge status={j.status} /></td>
+                {cols.has("features") && <td className="td min-w-[14rem]"><FeatureChips f={j.features} /></td>}
                 {cols.has("publisher") && <td className="td font-mono text-xs text-ink-2">{j.publisherID || "—"}</td>}
                 {cols.has("step") && (
                   <td className="td">

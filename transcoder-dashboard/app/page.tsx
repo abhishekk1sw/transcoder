@@ -69,7 +69,7 @@ function Body({ s }: { s: Stats }) {
         <Stat label="Queued" icon="clock" value={s.groups.queued.toLocaleString()} href="/jobs?group=queued"
           sub={`${s.queues.gpu.queued} GPU · ${s.queues.cpu.queued} CPU · ${s.queues.repack.queued} repack · ${s.queues.new.queued} new`} />
         <Stat label="Failed in queue" icon="failed" tone={s.groups.failed ? "red" : undefined} value={s.groups.failed.toLocaleString()} href="/jobs?group=failed&source=queue"
-          sub={s.totals.failed != null ? `${s.totals.failed.toLocaleString()} moved to query_failed` : "Waiting for webhook or retry"} />
+          sub={s.totals.failed != null ? `${s.totals.failed.toLocaleString()} failed all time` : "Waiting for webhook or retry"} />
         <Stat label="Completed" icon="check" tone="green" value={(s.totals.completed ?? s.groups.done).toLocaleString()} href="/jobs?group=done"
           sub={s.totals.seconds != null ? `${hours(s.totals.seconds)} of video delivered` : `${s.groups.done} done in queue`} />
       </div>

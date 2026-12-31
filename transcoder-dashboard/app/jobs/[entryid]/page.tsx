@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 import { ErrorPanel } from "@/components/ErrorPanel";
 import { Icon } from "@/components/Icon";
+import { langName } from "@/components/Features";
 import { LogViewer } from "@/components/LogViewer";
 import { StageStepper } from "@/components/StageStepper";
 import { Badge, Callout, Card, CopyButton, ErrorBanner, ErrorCodeBadge, KeyValue, ProgressBar, Skeleton, StatusBadge, Tabs, UpdatedAt, useToast } from "@/components/ui";
@@ -82,6 +83,8 @@ function Detail({ d, reload, updatedAt, error }: { d: JobDetail; reload: () => v
             <ErrorCodeBadge code={job.error} />
             {settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />DRM</Badge>}
             {settings?.is_aes && !settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />AES-128</Badge>}
+            {(settings?.audio?.length ?? 0) > 0 && <Badge tone="blue">{settings!.audio!.length} audio · {settings!.audio!.map((a) => a.lang.toUpperCase()).join(", ")}</Badge>}
+            {(settings?.subtitle_tracks?.length ?? 0) > 0 && <Badge tone="green">{settings!.subtitle_tracks!.length} subtitle{settings!.subtitle_tracks!.length > 1 ? "s" : ""} · {settings!.subtitle_tracks!.map((t) => t.lang.toUpperCase()).join(", ")}</Badge>}
             {String(job.is_packing) === "1" && <Badge><Icon name="layers" className="h-3 w-3" />Repackage</Badge>}
             {job.archived && <Badge>Archived</Badge>}
           </div>
@@ -180,10 +183,6 @@ function Overview({ d, took, length }: { d: JobDetail; took: string; length: str
               { label: "Codec", value: [settings.codec_name, settings.pix_fmt].filter(Boolean).join(" · "), mono: true },
               { label: "Resolution · FPS · aspect", value: `${settings.resolution || "?"} · ${settings.fps || "?"} · ${settings.ratio || "?"}`, mono: true },
               { label: "Output folder", value: settings.dest_path, mono: true, copy: settings.dest_path },
-              ...(settings.subtitles && settings.subtitles !== "null" ? [{ label: "Subtitles", value: settings.subtitles, mono: true }] : []),
-              ...(settings.audio_tracks && settings.audio_tracks !== "null" ? [{ label: "Audio tracks", value: settings.audio_tracks, mono: true }] : []),
-              ...(settings.default_audio ? [{ label: "Default audio", value: settings.default_audio, mono: true }] : []),
-              ...(settings.is_drm ? [{ label: "DRM key ID", value: settings.drm_kid ?? "—", mono: true }] : []),
             ]} />
           </Card>
           <Card title="Renditions" description={`${settings.renditions.length} ladder step${settings.renditions.length === 1 ? "" : "s"}`} className="xl:col-span-3" padded={false}>
@@ -206,12 +205,90 @@ function Overview({ d, took, length }: { d: JobDetail; took: string; length: str
             ) : <div className="p-5 text-sm text-rose-600 dark:text-rose-400">No renditions in the job profile: nothing would be encoded.</div>}
           </Card>
         </div>
-      ) : (
+      ) : null}
+      {settings && <Protection s={settings} />}
+      {settings && <Tracks s={settings} />}
+      {!settings && (
         <Callout tone="amber" title="Job JSON not found">
-          <code className="font-mono text-xs">json/{job.entryid}.json</code> isn&apos;t on the server, so source and rendition details aren&apos;t available.
+          <code className="font-mono text-xs">json/{job.entryid}.json</code> isn&apos;t on the server, so source, rendition, encryption and track details aren&apos;t available.
         </Callout>
       )}
     </>
+  );
+}
+
+function Protection({ s }: { s: NonNullable<JobDetail["settings"]> }) {
+  const yesNo = (ok: boolean, yes: string, no: string) => (
+    <span className={`inline-flex items-center gap-1.5 ${ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+      <Icon name={ok ? "check" : "failed"} className="h-3.5 w-3.5" />{ok ? yes : no}
+    </span>
+  );
+  return (
+    <Card title="Encryption" description={s.drm ? "DRM (raw key, cbcs)" : s.aes ? "AES-128 HLS" : "Clear: no encryption requested"}
+      action={s.drm ? <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />DRM</Badge> : s.aes ? <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />AES-128</Badge> : <Badge>Clear</Badge>}>
+      {s.drm ? (
+        <KeyValue cols={3} items={[
+          { label: "Systems", value: s.drm.systems.join(" + ") },
+          { label: "Scheme", value: s.drm.scheme, mono: true },
+          { label: "Content key", value: yesNo(s.drm.has_key, "In job JSON (not shown)", "Missing: packaging will fail") },
+          { label: "Key ID (KID)", value: s.drm.kid ?? "—", mono: true, copy: s.drm.kid },
+          { label: "FairPlay key URI", value: s.drm.key_uri ?? "—", mono: true, copy: s.drm.key_uri },
+          { label: "Packager", value: "Shaka Packager (DRM build)" },
+        ]} />
+      ) : s.aes ? (
+        <KeyValue cols={3} items={[
+          { label: "Method", value: s.aes.method },
+          { label: "Key", value: yesNo(s.aes.key_saved, "Saved on the server", "Not created yet") },
+          { label: "Key next to playlist", value: s.aes.key_in_hls ? "Yes (AES_KEY_IN_HLS)" : "No" },
+          { label: "Key URI in playlist", value: s.aes.key_uri || <span className="text-rose-600 dark:text-rose-400">Not set: AES jobs fail with PF</span>, mono: !!s.aes.key_uri, copy: s.aes.key_uri || null },
+        ]} />
+      ) : (
+        <p className="text-sm text-ink-3">Segments are written unencrypted. Set <code className="font-mono text-xs">is_drm</code> or <code className="font-mono text-xs">is_aes</code> in the job JSON to protect them.</p>
+      )}
+    </Card>
+  );
+}
+
+function Tracks({ s }: { s: NonNullable<JobDetail["settings"]> }) {
+  const audio = s.audio ?? [];
+  const subs = s.subtitle_tracks ?? [];
+  return (
+    <div className="grid gap-6 xl:grid-cols-2">
+      <Card title="Audio tracks" padded={false}
+        description={audio.length ? `${audio.length} extra track${audio.length > 1 ? "s" : ""} (multi-audio)${s.default_audio ? ` · default ${langName(s.default_audio)}` : ""}` : "Source audio only"}>
+        {audio.length ? (
+          <table className="w-full text-left text-sm">
+            <thead className="bg-sunken/50"><tr className="border-b border-line"><th className="th pl-5">Language</th><th className="th">File</th><th className="th pr-5" /></tr></thead>
+            <tbody className="divide-y divide-line">
+              {audio.map((a) => (
+                <tr key={a.lang + a.path}>
+                  <td className="td whitespace-nowrap pl-5"><span className="font-medium text-ink">{langName(a.lang)}</span> <span className="font-mono text-xs text-ink-3">{a.lang}</span></td>
+                  <td className="td max-w-xs truncate font-mono text-xs text-ink-2" title={a.path}>{a.path}</td>
+                  <td className="td pr-5 text-right">{a.default && <Badge tone="blue">Default</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <p className="px-5 py-4 text-sm text-ink-3">The HLS uses the audio inside the source video.</p>}
+      </Card>
+      <Card title="Subtitles" padded={false}
+        description={subs.length ? `${subs.length} language${subs.length > 1 ? "s" : ""}${subs.length > 1 ? " (multi-subtitle)" : ""} · WebVTT in the HLS` : "None requested"}>
+        {subs.length ? (
+          <table className="w-full text-left text-sm">
+            <thead className="bg-sunken/50"><tr className="border-b border-line"><th className="th pl-5">Language</th><th className="th">File</th><th className="th pr-5 text-right">On server</th></tr></thead>
+            <tbody className="divide-y divide-line">
+              {subs.map((t) => (
+                <tr key={t.lang + t.path}>
+                  <td className="td whitespace-nowrap pl-5"><span className="font-medium text-ink">{langName(t.lang)}</span> <span className="font-mono text-xs text-ink-3">{t.lang}</span></td>
+                  <td className="td max-w-xs truncate font-mono text-xs text-ink-2" title={t.path}>{t.path}</td>
+                  <td className="td pr-5 text-right">{t.found ? <Badge tone="green">Found</Badge> : <Badge tone="amber">Missing</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <p className="px-5 py-4 text-sm text-ink-3">No subtitle files in the job JSON.</p>}
+      </Card>
+    </div>
   );
 }
 
