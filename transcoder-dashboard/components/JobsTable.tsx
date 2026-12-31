@@ -7,12 +7,12 @@ import { isRunning } from "@/lib/status";
 import type { Job } from "@/lib/types";
 import { CopyButton, ErrorCodeBadge, ProgressBar, StatusBadge } from "./ui";
 
-export type Column = "publisher" | "step" | "worker" | "created" | "time" | "length" | "webhook";
+export type Column = "name" | "publisher" | "step" | "worker" | "created" | "time" | "length" | "webhook";
 export const ALL_COLUMNS: { key: Column; label: string }[] = [
-  { key: "publisher", label: "Publisher" }, { key: "step", label: "Step / result" }, { key: "worker", label: "Worker" },
+  { key: "name", label: "VOD name" }, { key: "publisher", label: "Publisher" }, { key: "step", label: "Step / result" }, { key: "worker", label: "Worker" },
   { key: "created", label: "Created" }, { key: "time", label: "Run time" }, { key: "length", label: "Video length" }, { key: "webhook", label: "Webhook" },
 ];
-const COMPACT: Column[] = ["step", "worker", "time"];
+const COMPACT: Column[] = ["name", "step", "worker", "time"];
 
 const WEBHOOK_TONE: Record<string, string> = {
   sent: "text-emerald-600 dark:text-emerald-400", pending: "text-amber-600 dark:text-amber-400", failed: "text-rose-600 dark:text-rose-400",
@@ -39,6 +39,7 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
               </th>
             )}
             <th className={`th ${onSelect ? "" : "pl-5"}`}>Entry</th>
+            {cols.has("name") && <th className="th">VOD name</th>}
             <th className="th">Status</th>
             {cols.has("publisher") && <th className="th">Publisher</th>}
             {cols.has("step") && <th className="th">Step / result</th>}
@@ -62,14 +63,19 @@ export function JobsTable({ jobs, compact = false, columns, selected, onSelect }
                       className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label={`Select ${j.entryid}`} />
                   </td>
                 )}
-                <td className={`td max-w-[18rem] ${onSelect ? "" : "pl-5"}`}>
+                <td className={`td whitespace-nowrap ${onSelect ? "" : "pl-5"}`}>
                   <div className="flex items-center gap-1">
                     <Link href={`/jobs/${encodeURIComponent(j.entryid)}`} onClick={(e) => e.stopPropagation()}
                       className="font-mono text-[13px] font-medium text-ink group-hover:text-brand-ink">{j.entryid}</Link>
                     <CopyButton text={j.entryid} className="opacity-0 group-hover:opacity-100" />
                   </div>
-                  {j.name && <div className="truncate text-xs text-ink-3" title={j.name}>{j.name}</div>}
+                  {!cols.has("name") && j.name && <div className="max-w-[16rem] truncate text-xs text-ink-3" title={j.name}>{j.name}</div>}
                 </td>
+                {cols.has("name") && (
+                  <td className="td max-w-[20rem]">
+                    {j.name ? <div className="truncate text-sm text-ink" title={j.name}>{j.name}</div> : <span className="text-xs text-ink-3">—</span>}
+                  </td>
+                )}
                 <td className="td"><StatusBadge status={j.status} /></td>
                 {cols.has("publisher") && <td className="td font-mono text-xs text-ink-2">{j.publisherID || "—"}</td>}
                 {cols.has("step") && (

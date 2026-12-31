@@ -10,7 +10,7 @@ import { apiPost, usePoll } from "@/lib/api";
 import { ERROR_CODES, GROUPS } from "@/lib/status";
 import type { JobList } from "@/lib/types";
 
-const DEFAULT_COLS: Column[] = ["publisher", "step", "worker", "created", "time", "length"];
+const DEFAULT_COLS: Column[] = ["name", "publisher", "step", "worker", "created", "time", "length"];
 
 export default function JobsPage() {
   return <Suspense fallback={<Skeleton className="h-96" />}><Jobs /></Suspense>;
@@ -19,7 +19,7 @@ export default function JobsPage() {
 function useColumns(): [Column[], (c: Column[]) => void] {
   const [cols, setCols] = useState<Column[]>(DEFAULT_COLS);
   useEffect(() => {
-    try { const v = JSON.parse(localStorage.getItem("job-columns") || "null"); if (Array.isArray(v)) setCols(v); } catch { /* ignore */ }
+    try { const v = JSON.parse(localStorage.getItem("job-columns") || "null"); if (Array.isArray(v)) setCols(v.includes("name") || localStorage.getItem("job-columns-v") === "2" ? v : ["name", ...v]); localStorage.setItem("job-columns-v", "2"); } catch { /* ignore */ }
   }, []);
   const save = (c: Column[]) => { setCols(c); try { localStorage.setItem("job-columns", JSON.stringify(c)); } catch { /* ignore */ } };
   return [cols, save];

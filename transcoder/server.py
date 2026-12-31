@@ -136,6 +136,11 @@ def _record_stream_info(entryid: str, info: Optional[dict]) -> None:
 
 # --- handlers ----------------------------------------------------------------------
 
+def vod_name(data: dict) -> str:
+    """The VOD title from the job JSON ("name", or "title" as a fallback)."""
+    return str(data.get("name") or data.get("title") or "").strip()
+
+
 def add(environ) -> Response:
     data = _json_payload(environ)
     if data is None:
@@ -145,7 +150,7 @@ def add(environ) -> Response:
         row = dict(entryid=entryid, created_at=data["created_at"], status=data["status"],
                    is_hls=data["is_hls"], is_mp4=data["is_mp4"], duration=data["duration"],
                    srv_id=data["srv_id"], is_packing=data.get("is_packaging", ""),
-                   publisher_id=_publisher_id(data))
+                   publisher_id=_publisher_id(data), name=vod_name(data))
         video_url = data["video_url"]
     except KeyError as e:
         return _json({"record": "failed", "error": "missing field %s" % e}, "400 Bad Request")

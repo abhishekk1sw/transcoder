@@ -125,12 +125,12 @@ def set_sprite(entryid: str, frame_count: int, interval: int) -> None:
 
 
 def insert_entry(entryid, created_at, status, is_hls, is_mp4, duration, srv_id, is_packing, error,
-                 publisher_id="", error_detail=None) -> None:
+                 publisher_id="", error_detail=None, name="") -> None:
     db.execute(
         "INSERT INTO query_mgr (entryid, created_at, started_at, finished_at, status, is_hls, is_mp4,"
-        " duration, srv_id, is_packing, error, publisherID, error_detail, stage, webhook_status)"
-        " VALUES (%s, %s, '', '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-        (entryid, created_at, status, is_hls, is_mp4, duration, srv_id, is_packing, error, publisher_id,
+        " duration, srv_id, is_packing, error, publisherID, name, error_detail, stage, webhook_status)"
+        " VALUES (%s, %s, '', '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (entryid, created_at, status, is_hls, is_mp4, duration, srv_id, is_packing, error, publisher_id, (name or "")[:255],
          error_detail, "intake" if error else "queued", "pending" if error and _webhook_wanted(status, publisher_id=publisher_id or "") else ""))
 
 

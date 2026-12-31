@@ -94,7 +94,23 @@ def _source_seconds(entryid: str) -> float:
     return _duration_cache[entryid]
 
 
+def _json_name(entryid: str) -> str:
+    """VOD name from json/<entryid>.json, for rows added before the name was stored in query_mgr."""
+    try:
+        data = load_raw(entryid)
+    except Exception:
+        return ""
+    return str(data.get("name") or data.get("title") or "").strip()
+
+
+def _with_name(row: dict) -> dict:
+    if not (row.get("name") or "").strip() and row.get("entryid"):
+        row["name"] = _json_name(row["entryid"]) or None
+    return row
+
+
 def _with_progress(row: dict) -> dict:
+    _with_name(row)
     if row.get("status") in (Status.GPU_RUNNING, Status.CPU_RUNNING) and row.get("stage") == "transcoding":
         row["progress"] = diagnostics.progress(row["entryid"], _source_seconds(row["entryid"]))
     return row
@@ -215,7 +231,7 @@ def stats(environ) -> Response:
                   "waiting": c(10, 20)},
         "totals": totals,
         "running": [_with_progress(r) for r in running],
-        "recent_failed": recent_failed,
+        "recent_failed": [_with_name(r) for r in recent_failed],
         "webhook": _webhook_summary(),
         "gpus": _gpus(),
         "system": _system(),
@@ -314,7 +330,7 @@ def archived_jobs(q: dict) -> Response:
     total = int(db.fetch_value("SELECT COUNT(*) FROM query_status" + clause, args, 0))
     rows = _rows("SELECT %s FROM query_status%s ORDER BY created_at DESC LIMIT %%s OFFSET %%s"
                  % (", ".join(ARCHIVE_LIST), clause), args + [limit, offset], ARCHIVE_LIST)
-    return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_from_archive(r) for r in rows]})
+    return _json({"total": total, "limit": limit, "offset": offset, "jobs": [_with_name(_from_archive(r)) for r in rows]})
 
 
 def jobs(environ) -> Response:
@@ -355,7 +371,7 @@ def archived_job_detail(entryid: str) -> Response:
     rows = _rows("SELECT %s FROM query_status WHERE entryid=%%s LIMIT 1" % ", ".join(columns), (entryid,), columns)
     if not rows:
         return _error("job %s not found" % entryid, "404 Not Found")
-    row = _from_archive(rows[0])
+    row = _with_name(_from_archive(rows[0]))
     row.update(source_seconds=_source_seconds(entryid) or None, progress=None, webhook_next_at=None, webhook_error=None)
     if row.get("error_detail"):
         row["error_detail"] = diagnostics.mask_secrets(row["error_detail"])
