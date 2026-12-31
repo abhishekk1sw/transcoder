@@ -74,12 +74,14 @@ function Jobs() {
   const archived = source === "archive";
   const finished = group === "failed" || group === "done";
 
+  const filtered = !!(q || publisher || error);
   const counts: Record<string, number | null> = stats
     ? { "": null, running: stats.groups.running, queued: stats.groups.queued,
         failed: stats.totals.failed ?? stats.groups.failed, done: stats.totals.completed ?? stats.groups.done }
     : {};
+  // the open tab's own list is the most exact count: use it when no filter narrows the list
+  if (data && group && !q && !publisher && !error && !source) counts[group] = data.total;
   const publishers = useMemo(() => Array.from(new Set((data?.jobs ?? []).map((j) => j.publisherID).filter(Boolean))) as string[], [data]);
-  const filtered = !!(q || publisher || error);
 
   const onSelect = (ids: string[], on: boolean) => setSelected((s) => {
     const n = new Set(s);
