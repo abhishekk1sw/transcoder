@@ -25,7 +25,7 @@ export function LogViewer({ entryid, logs, live }: { entryid: string; logs: JobD
     if (box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [data, onlyErrors]);
 
-  if (!logs.length) return <p className="text-sm text-slate-500">No log files for this job yet.</p>;
+  if (!logs.length) return <p className="text-sm text-ink-3">No log files for this job yet.</p>;
   const lines = (data?.lines ?? []).filter((l) => !onlyErrors || ERR.test(l));
 
   return (
@@ -35,23 +35,23 @@ export function LogViewer({ entryid, logs, live }: { entryid: string; logs: JobD
           <button
             key={keyOf(l)}
             onClick={() => setSelectedKey(keyOf(l))}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
-              i === selected ? "bg-slate-900 text-white ring-slate-900" : "bg-white text-slate-700 ring-slate-200 hover:bg-slate-50"
+            className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 ring-inset transition ${
+              i === selected ? "bg-brand-soft text-brand-ink ring-brand/30" : "bg-surface text-ink-2 ring-line hover:bg-sunken"
             }`}
           >
             {l.kind === "packager" ? "Packager" : "ffmpeg"} · <span className="font-mono">{l.file}</span>
             <span className="ml-1 opacity-60">{bytes(l.size)}</span>
           </button>
         ))}
-        <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600">
-          <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
+        <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+          <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
           Only error lines
         </label>
       </div>
       {error && <p className="mb-2 text-xs text-rose-600">{error}</p>}
-      <pre ref={box} className="h-80 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] leading-relaxed text-slate-300">
+      <pre ref={box} className="code-block h-[28rem]">
         {lines.length === 0 ? (
-          <span className="text-slate-500">
+          <span className="opacity-60">
             {!data
               ? "Loading…"
               : onlyErrors && data.lines.length
@@ -69,7 +69,7 @@ export function LogViewer({ entryid, logs, live }: { entryid: string; logs: JobD
           ))
         )}
       </pre>
-      <p className="mt-1 text-[11px] text-slate-400">Last 400 lines{live ? " · refreshing every 3 s" : ""}</p>
+      <p className="mt-1.5 text-2xs text-ink-3">Last 400 lines{live ? " · refreshing every 3 s" : ""}</p>
     </div>
   );
 }

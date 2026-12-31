@@ -22,22 +22,22 @@ export function StageStepper({ job, sprite }: { job: Job; sprite: boolean }) {
         const state = done || i < current ? "done" : i === current ? (failed ? "failed" : job.status === 50 ? "waiting" : isRunning(job.status) ? "active" : "waiting") : "todo";
         const dot = {
           done: "bg-emerald-500 text-white",
-          active: "bg-sky-500 text-white ring-4 ring-sky-100",
-          failed: "bg-rose-500 text-white ring-4 ring-rose-100",
-          waiting: "bg-slate-300 text-white",
-          todo: "bg-slate-100 text-slate-400",
+          active: "bg-brand text-white ring-4 ring-brand/20",
+          failed: "bg-rose-500 text-white ring-4 ring-rose-500/20",
+          waiting: "bg-ink-3/60 text-white",
+          todo: "bg-sunken text-ink-3 ring-1 ring-inset ring-line",
         }[state];
         return (
           <li key={step} className="flex items-center">
             <div className="flex items-center gap-2">
               <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold ${dot}`}>
-                {state === "done" ? "✓" : state === "failed" ? "!" : i + 1}
+                {state === "done" ? <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={3}><path d="M20 6L9 17l-5-5" /></svg> : state === "failed" ? "!" : i + 1}
               </span>
-              <span className={`text-xs capitalize ${state === "todo" ? "text-slate-400" : state === "failed" ? "font-semibold text-rose-700" : "text-slate-700"}`}>
+              <span className={`text-xs capitalize ${state === "todo" ? "text-ink-3" : state === "failed" ? "font-semibold text-rose-600 dark:text-rose-400" : state === "active" ? "font-semibold text-ink" : "text-ink-2"}`}>
                 {step}
               </span>
             </div>
-            {i < steps.length - 1 && <span className={`mx-3 h-px w-6 sm:w-10 ${i < current || done ? "bg-emerald-300" : "bg-slate-200"}`} />}
+            {i < steps.length - 1 && <span className={`mx-3 h-px w-6 sm:w-10 ${i < current || done ? "bg-emerald-500/50" : "bg-line"}`} />}
           </li>
         );
       })}

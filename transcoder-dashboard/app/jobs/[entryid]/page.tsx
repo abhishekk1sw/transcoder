@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { ErrorPanel } from "@/components/ErrorPanel";
+import { Icon } from "@/components/Icon";
 import { LogViewer } from "@/components/LogViewer";
 import { StageStepper } from "@/components/StageStepper";
-import { Badge, Card, ErrorBanner, ErrorCodeBadge, ProgressBar, Skeleton, StatusBadge, UpdatedAt } from "@/components/ui";
-import { api, apiPost, usePoll } from "@/lib/api";
+import { Badge, Callout, Card, CopyButton, ErrorBanner, ErrorCodeBadge, KeyValue, ProgressBar, Skeleton, StatusBadge, Tabs, UpdatedAt, useToast } from "@/components/ui";
+import { apiPost, usePoll } from "@/lib/api";
 import { elapsed, seconds } from "@/lib/format";
-import { isRunning } from "@/lib/status";
+import { isFailed, isRunning } from "@/lib/status";
 import type { JobDetail, WebhookTarget } from "@/lib/types";
 
 export default function JobPage() {
@@ -19,211 +20,223 @@ export default function JobPage() {
   const [fast, setFast] = useState(true);
   const { data, error, updatedAt, reload } = usePoll<JobDetail>(`jobs/${encodeURIComponent(entryid)}`, fast ? 3000 : 15000);
   const running = data ? isRunning(data.job.status) : false;
-  if (data && fast !== (running || data.job.status === 0 || [10, 20, 30, 40].includes(data.job.status))) {
-    setFast(!fast);
-  }
+  if (data && fast !== (running || data.job.status === 0 || [10, 20, 30, 40].includes(data.job.status))) setFast(!fast);
 
   return (
-    <div className="space-y-5">
-      <div>
-        <Link href="/jobs" className="text-sm text-slate-500 hover:text-slate-800">← Jobs</Link>
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-mono text-xl font-semibold">{entryid}</h1>
-          <UpdatedAt at={updatedAt} error={error} />
-        </div>
-      </div>
-
+    <div className="space-y-6">
+      <nav className="flex items-center gap-1.5 text-sm text-ink-3">
+        <Link href="/jobs" className="hover:text-ink">Jobs</Link>
+        <Icon name="chevronRight" className="h-3.5 w-3.5" />
+        <span className="truncate font-mono text-ink-2">{entryid}</span>
+      </nav>
       {error && !data && <ErrorBanner message={error} onRetry={reload} />}
       {error && data && /not found/i.test(error) && (
-        <div className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 ring-1 ring-amber-200">
-          This job is no longer in the queue (finished and removed). What&apos;s below is the last state seen.
-        </div>
+        <Callout tone="amber" title="No longer in the queue">This job finished and was removed. What&apos;s below is the last state seen.</Callout>
       )}
-      {!data ? <Skeleton className="h-64" /> : <Detail d={data} reload={reload} />}
+      {!data ? <div className="space-y-4"><Skeleton className="h-16" /><Skeleton className="h-48" /><Skeleton className="h-64" /></div>
+        : <Detail d={data} reload={reload} updatedAt={updatedAt} error={error} />}
     </div>
   );
 }
 
-function Detail({ d, reload }: { d: JobDetail; reload: () => void }) {
+type Tab = "overview" | "logs" | "webhook";
+
+function Detail({ d, reload, updatedAt, error }: { d: JobDetail; reload: () => void; updatedAt: Date | null; error: string | null }) {
   const { job, settings } = d;
   const running = isRunning(job.status);
+  const failed = isFailed(job.status);
+  const toast = useToast();
+  const [tab, setTab] = useState<Tab>(failed ? "overview" : running ? "logs" : "overview");
   const [retrying, setRetrying] = useState(false);
-  const [retryMsg, setRetryMsg] = useState<string | null>(null);
 
   const retry = async () => {
     const warn = job.status === 2 ? " It already finished: its HLS output will be overwritten." : "";
     if (!confirm(`Send ${job.entryid} back to the queue? It will be routed and transcoded again.${warn}`)) return;
     setRetrying(true);
-    setRetryMsg(null);
     try {
-      await api(`jobs/${encodeURIComponent(job.entryid)}/retry`, { method: "POST" });
-      setRetryMsg("Queued again.");
+      await apiPost(`jobs/${encodeURIComponent(job.entryid)}/retry`);
+      toast(`${job.entryid} queued again`);
       reload();
     } catch (e) {
-      setRetryMsg(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "red");
     } finally {
       setRetrying(false);
     }
   };
 
+  const took = job.started_at ? elapsed(job.started_at, running ? null : job.finished_at) : "—";
+  const length = seconds(job.duration || job.source_seconds);
+
   return (
     <>
-      <Card>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={job.status} />
-              <ErrorCodeBadge code={job.error} />
-              {settings?.is_drm && <Badge tone="violet">DRM</Badge>}
-              {settings?.is_aes && !settings?.is_drm && <Badge tone="violet">AES-128</Badge>}
-              {String(job.is_packing) === "1" && <Badge>Repackage</Badge>}
-            </div>
-            {job.name && <div className="text-sm text-slate-700">{job.name}</div>}
-          </div>
+      {/* header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 space-y-2">
           <div className="flex items-center gap-2">
-            {retryMsg && <span className="text-xs text-slate-600">{retryMsg}</span>}
-            {d.can_retry && (
-              <button onClick={retry} disabled={retrying}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium disabled:opacity-50 ${
-                  job.status === 2
-                    ? "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"
-                    : "bg-slate-900 text-white hover:bg-slate-800"}`}>
-                {retrying ? "Queuing…" : job.status === 2 ? "Transcode again" : "Retry job"}
-              </button>
-            )}
+            <h1 className="truncate font-mono text-[22px] font-semibold tracking-tight text-ink">{job.entryid}</h1>
+            <CopyButton text={job.entryid} />
+          </div>
+          {job.name && <div className="text-sm text-ink-2">{job.name}</div>}
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={job.status} />
+            <ErrorCodeBadge code={job.error} />
+            {settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />DRM</Badge>}
+            {settings?.is_aes && !settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />AES-128</Badge>}
+            {String(job.is_packing) === "1" && <Badge><Icon name="layers" className="h-3 w-3" />Repackage</Badge>}
+            {job.archived && <Badge>Archived</Badge>}
           </div>
         </div>
+        <div className="flex items-center gap-3">
+          <UpdatedAt at={updatedAt} error={error && !/not found/i.test(error) ? error : null} />
+          {d.can_retry && (
+            <button onClick={retry} disabled={retrying} className={job.status === 2 ? "btn-secondary" : "btn-primary"}>
+              <Icon name="refresh" className="h-4 w-4" />
+              {retrying ? "Queuing…" : job.status === 2 ? "Transcode again" : "Retry job"}
+            </button>
+          )}
+        </div>
+      </div>
 
-        {(!job.archived || job.status === 2) && (
-          <div className="mt-5">
-            <StageStepper job={job} sprite={settings?.sprite ?? false} />
-          </div>
-        )}
-        {running && job.stage === "transcoding" && (
-          <div className="mt-4 max-w-md">
-            <div className="mb-1 flex justify-between text-xs text-slate-600">
-              <span>Transcoding {job.worker && <span className="font-mono">on {job.worker}</span>}</span>
-              <span className="tabular-nums">{job.progress != null ? `${job.progress}%` : "starting…"}</span>
+      {/* summary */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Mini label="Publisher" value={job.publisherID || "—"} mono />
+        <Mini label="Video length" value={length} />
+        <Mini label={running ? "Running for" : "Run time"} value={took} />
+        <Mini label="Worker" value={job.worker || job.srv_id || "—"} mono />
+      </div>
+
+      {/* pipeline */}
+      {(!job.archived || job.status === 2) && (
+        <Card title="Pipeline" description={job.stage ? `Current step: ${job.stage}` : undefined}>
+          <StageStepper job={job} sprite={settings?.sprite ?? false} />
+          {running && (
+            <div className="mt-5 max-w-lg">
+              <div className="mb-1.5 flex justify-between text-xs text-ink-2">
+                <span className="capitalize">{job.stage || "starting"}{job.worker && <span className="font-mono text-ink-3"> · {job.worker}</span>}</span>
+                <span className="tabular-nums">{job.progress != null ? `${job.progress}%` : "starting…"}</span>
+              </div>
+              <ProgressBar value={job.stage === "transcoding" ? job.progress : job.progress ?? 100} striped tone={job.stage === "transcoding" ? "blue" : "violet"} />
             </div>
-            <ProgressBar value={job.progress} />
-          </div>
-        )}
+          )}
+        </Card>
+      )}
 
-        <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-slate-100 pt-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
-          <Field label="Publisher" value={job.publisherID} mono />
-          <Field label="Server" value={job.srv_id} mono />
-          <Field label="Worker" value={job.worker} mono />
-          <Field label="Created" value={job.created_at} />
-          <Field label="Started / finished" value={job.started_at ? `${job.started_at} → ${job.finished_at || "…"}` : null} />
-          <Field label="Took" value={job.started_at ? elapsed(job.started_at, running ? null : job.finished_at) : null} />
-          <Field label="Video length" value={seconds(job.duration || job.source_seconds)} />
-          {job.sprite ? <Field label="Sprite" value={`${job.sprite} frames, every ${job.sprite_duration}s`} /> : null}
-        </dl>
-        {job.archived ? (
-          <div className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200">
-            {job.status === 2 ? (
-              <>Finished and delivered to the CMS, then moved from the queue to <span className="font-mono">query_status</span> (&ldquo;delete finished jobs after delivery&rdquo;).</>
-            ) : (
-              <>Moved to <span className="font-mono">query_failed</span> (and <span className="font-mono">query_status</span>) after it failed:
-              no longer in the queue, so it can&apos;t be retried here. Submit it again from the CMS.</>
-            )}
-          </div>
-        ) : (
-          <WebhookRow job={job} target={d.webhook_target} reload={reload} />
-        )}
-      </Card>
+      {job.archived && (
+        <Callout tone={job.status === 2 ? "green" : "blue"} icon={job.status === 2 ? "check" : "info"}
+          title={job.status === 2 ? "Delivered and archived" : "Moved to query_failed"}>
+          {job.status === 2
+            ? <>Finished and delivered to the CMS, then moved from the queue to <code className="font-mono text-xs">query_status</code>.</>
+            : <>No longer in the queue, so it can&apos;t be retried here. Submit it again from the CMS.</>}
+        </Callout>
+      )}
 
       <ErrorPanel job={job} />
 
-      {settings && (
-        <div className="grid gap-6 lg:grid-cols-5">
-          <Card title="Source" className="lg:col-span-2">
-            <dl className="space-y-2.5 text-sm">
-              <Row label="File" value={settings.video_url} mono />
-              <Row label="Codec" value={[settings.codec_name, settings.pix_fmt].filter(Boolean).join(" · ")} mono />
-              <Row label="Resolution" value={settings.resolution} mono />
-              <Row label="FPS / aspect" value={`${settings.fps || "?"} · ${settings.ratio || "?"}`} mono />
-              <Row label="Output" value={settings.dest_path} mono />
-              {settings.subtitles && settings.subtitles !== "null" && <Row label="Subtitles" value={settings.subtitles} mono />}
-              {settings.audio_tracks && settings.audio_tracks !== "null" && <Row label="Audio tracks" value={settings.audio_tracks} mono />}
-              {settings.default_audio && <Row label="Default audio" value={settings.default_audio} mono />}
-              {settings.is_drm && <Row label="DRM key id" value={settings.drm_kid ?? "—"} mono />}
-            </dl>
-          </Card>
-          <Card title={`Renditions (${settings.renditions.length})`} className="lg:col-span-3">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-                  <th className="py-2 font-medium">Size</th><th className="py-2 font-medium">Video</th>
-                  <th className="py-2 font-medium">Audio</th><th className="py-2 font-medium">Profile</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {[...settings.renditions].sort((a, b) => b.vbr - a.vbr).map((r) => (
-                  <tr key={r.vbr}>
-                    <td className="py-2">{r.width}×{r.height}</td>
-                    <td className="py-2">{r.vbr} kbps</td>
-                    <td className="py-2">{r.abr} kbps</td>
-                    <td className="py-2 font-mono text-xs">{r.vprofile} @ {r.vlevel}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
+      <div>
+        <Tabs value={tab} onChange={setTab} tabs={[
+          { value: "overview" as Tab, label: "Details" },
+          { value: "logs" as Tab, label: "Logs", count: d.logs.length },
+          ...(!job.archived ? [{ value: "webhook" as Tab, label: "Webhook" }] : []),
+        ]} />
+        <div className="mt-5 space-y-6">
+          {tab === "overview" && <Overview d={d} took={took} length={length} />}
+          {tab === "logs" && <Card padded><LogViewer entryid={job.entryid} logs={d.logs} live={running} /></Card>}
+          {tab === "webhook" && <WebhookCard job={job} target={d.webhook_target} reload={reload} />}
         </div>
-      )}
-      {!settings && (
-        <p className="text-sm text-slate-500">Job JSON not found on the server (json/{job.entryid}.json), so source and rendition details aren&apos;t available.</p>
-      )}
-
-      <Card title="Logs">
-        <LogViewer entryid={job.entryid} logs={d.logs} live={running} />
-      </Card>
+      </div>
     </>
   );
 }
 
-function Field({ label, value, mono }: { label: string; value: string | null | undefined; mono?: boolean }) {
+function Mini({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div>
-      <dt className="text-xs text-slate-500">{label}</dt>
-      <dd className={`mt-0.5 truncate text-slate-800 ${mono ? "font-mono text-[13px]" : ""}`}>{value || "—"}</dd>
+    <div className="card px-4 py-3">
+      <div className="text-xs text-ink-3">{label}</div>
+      <div className={`mt-1 truncate text-base font-semibold tabular-nums text-ink ${mono ? "font-mono text-sm" : ""}`} title={value}>{value}</div>
     </div>
   );
 }
 
-function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function Overview({ d, took, length }: { d: JobDetail; took: string; length: string }) {
+  const { job, settings } = d;
   return (
-    <div className="grid grid-cols-[7rem_1fr] gap-3">
-      <dt className="text-slate-500">{label}</dt>
-      <dd className={`break-all text-slate-800 ${mono ? "font-mono text-[12.5px]" : ""}`}>{value || "—"}</dd>
-    </div>
+    <>
+      <Card title="Timeline">
+        <KeyValue cols={4} items={[
+          { label: "Created", value: job.created_at },
+          { label: "Started", value: job.started_at },
+          { label: "Finished", value: job.finished_at || (job.started_at ? "…" : null) },
+          { label: "Took", value: took },
+          { label: "Server", value: job.srv_id, mono: true },
+          { label: "Video length", value: length },
+          ...(job.sprite ? [{ label: "Sprite", value: `${job.sprite} frames, every ${job.sprite_duration}s` }] : []),
+        ]} />
+      </Card>
+      {settings ? (
+        <div className="grid gap-6 xl:grid-cols-5">
+          <Card title="Source & output" className="xl:col-span-2">
+            <KeyValue cols={1} items={[
+              { label: "Source file", value: settings.video_url, mono: true, copy: settings.video_url },
+              { label: "Codec", value: [settings.codec_name, settings.pix_fmt].filter(Boolean).join(" · "), mono: true },
+              { label: "Resolution · FPS · aspect", value: `${settings.resolution || "?"} · ${settings.fps || "?"} · ${settings.ratio || "?"}`, mono: true },
+              { label: "Output folder", value: settings.dest_path, mono: true, copy: settings.dest_path },
+              ...(settings.subtitles && settings.subtitles !== "null" ? [{ label: "Subtitles", value: settings.subtitles, mono: true }] : []),
+              ...(settings.audio_tracks && settings.audio_tracks !== "null" ? [{ label: "Audio tracks", value: settings.audio_tracks, mono: true }] : []),
+              ...(settings.default_audio ? [{ label: "Default audio", value: settings.default_audio, mono: true }] : []),
+              ...(settings.is_drm ? [{ label: "DRM key ID", value: settings.drm_kid ?? "—", mono: true }] : []),
+            ]} />
+          </Card>
+          <Card title="Renditions" description={`${settings.renditions.length} ladder step${settings.renditions.length === 1 ? "" : "s"}`} className="xl:col-span-3" padded={false}>
+            {settings.renditions.length ? (
+              <table className="w-full text-left text-sm">
+                <thead className="bg-sunken/50"><tr className="border-b border-line">
+                  <th className="th pl-5">Size</th><th className="th text-right">Video</th><th className="th text-right">Audio</th><th className="th pr-5">Profile</th>
+                </tr></thead>
+                <tbody className="divide-y divide-line tabular-nums">
+                  {[...settings.renditions].sort((a, b) => b.vbr - a.vbr).map((r) => (
+                    <tr key={r.vbr}>
+                      <td className="td pl-5 font-medium text-ink">{r.width}×{r.height}<span className="ml-2 text-xs font-normal text-ink-3">{r.height}p</span></td>
+                      <td className="td text-right text-ink-2">{r.vbr.toLocaleString()} kbps</td>
+                      <td className="td text-right text-ink-2">{r.abr} kbps</td>
+                      <td className="td pr-5 font-mono text-xs text-ink-2">{r.vprofile} @ {r.vlevel}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : <div className="p-5 text-sm text-rose-600 dark:text-rose-400">No renditions in the job profile: nothing would be encoded.</div>}
+          </Card>
+        </div>
+      ) : (
+        <Callout tone="amber" title="Job JSON not found">
+          <code className="font-mono text-xs">json/{job.entryid}.json</code> isn&apos;t on the server, so source and rendition details aren&apos;t available.
+        </Callout>
+      )}
+    </>
   );
 }
 
-function WebhookRow({ job, target, reload }: { job: JobDetail["job"]; target?: WebhookTarget; reload: () => void }) {
+function WebhookCard({ job, target, reload }: { job: JobDetail["job"]; target?: WebhookTarget; reload: () => void }) {
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
   const state = job.webhook_status || "";
-  if (!state && ![2, 5, 404].includes(job.status)) return null;
+  const finished = [2, 5, 404].includes(job.status);
 
   const resend = async () => {
     setBusy(true);
-    setMsg(null);
     try {
       await apiPost(`jobs/${encodeURIComponent(job.entryid)}/webhook`);
-      setMsg("Queued for delivery.");
+      toast("Webhook queued for delivery");
       reload();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      toast(e instanceof Error ? e.message : String(e), "red");
     } finally {
       setBusy(false);
     }
   };
 
   const text = {
-    "": job.webhook_error?.startsWith("Not queued: ")
-      ? `Not sent: ${job.webhook_error.slice(12)} when the job finished`
+    "": !finished ? "Sent when the job finishes"
+      : job.webhook_error?.startsWith("Not queued: ") ? `Not sent: ${job.webhook_error.slice(12)} when the job finished`
       : "Not sent (when the job finished the webhook was off, not set for this event, or had no URL for this publisher)",
     pending: job.webhook_attempts
       ? `Retrying: ${job.webhook_attempts} attempt${job.webhook_attempts > 1 ? "s" : ""} failed${job.webhook_next_at ? `, next at ${job.webhook_next_at}` : ""}`
@@ -231,34 +244,28 @@ function WebhookRow({ job, target, reload }: { job: JobDetail["job"]; target?: W
     sent: `Delivered${job.webhook_attempts ? ` (attempt ${job.webhook_attempts})` : ""}`,
     failed: `Gave up after ${job.webhook_attempts} attempts`,
   }[state];
-  const tone = state === "failed" ? "text-rose-700" : state === "pending" ? "text-amber-700" : state === "sent" ? "text-emerald-700" : "text-slate-500";
+  const tone = state === "failed" ? "red" : state === "pending" ? "amber" : state === "sent" ? "green" : "gray";
 
   return (
-    <div className="mt-4 border-t border-slate-100 pt-4 text-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs text-slate-500">Webhook</span>
-        <span className={tone}>{text}</span>
-        <button onClick={resend} disabled={busy}
-          className="rounded-md px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">
-          {busy ? "Queuing…" : state === "sent" ? "Send again" : "Send now"}
-        </button>
-        {msg && <span className="text-xs text-slate-600">{msg}</span>}
-      </div>
-      {target && (
-        <div className="mt-1.5 text-xs text-slate-500">
-          {target.route === "none" ? (
-            <>Goes nowhere now: {target.reason}. <Link href="/settings" className="text-sky-700 hover:underline">Settings</Link></>
-          ) : (
-            <>
-              Goes to {target.route === "publisher" ? <>the URL for publisher <span className="font-mono">{job.publisherID}</span></> : "the default URL"}:{" "}
-              <span className="font-mono text-slate-700">{target.url}</span>{target.signed ? " · signed" : " · unsigned"}
-            </>
-          )}
+    <Card title="Webhook delivery" action={finished ? (
+      <button onClick={resend} disabled={busy} className="btn-secondary btn-sm"><Icon name="send" className="h-3.5 w-3.5" />{busy ? "Queuing…" : state === "sent" ? "Send again" : "Send now"}</button>
+    ) : undefined}>
+      <div className="space-y-4">
+        <div className="flex items-center gap-3">
+          <Badge tone={tone}>{state || "not sent"}</Badge>
+          <span className="text-sm text-ink-2">{text}</span>
         </div>
-      )}
-      {job.webhook_error && state !== "sent" && state !== "" && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] text-rose-100">{job.webhook_error}</pre>
-      )}
-    </div>
+        {target && (
+          <KeyValue cols={2} items={[
+            { label: "Route", value: target.route === "none" ? "Nowhere" : target.route === "publisher" ? `Publisher ${job.publisherID} URL` : "Default URL" },
+            { label: "Signing", value: target.route === "none" ? "—" : target.signed ? "HMAC signed" : "Unsigned" },
+            ...(target.route !== "none" ? [{ label: "URL", value: target.url, mono: true, copy: target.url }] : [{ label: "Why", value: <>{target.reason}. <Link href="/settings" className="link">Open settings</Link></> }]),
+          ]} />
+        )}
+        {job.webhook_error && state !== "sent" && state !== "" && (
+          <pre className="code-block max-h-48 whitespace-pre-wrap text-rose-200">{job.webhook_error}</pre>
+        )}
+      </div>
+    </Card>
   );
 }

@@ -6,7 +6,13 @@
 // then logs everyone out).
 
 export const COOKIE = "tx_session";
-export const MAX_AGE = 12 * 60 * 60; // 12 hours
+
+/** Session length in seconds: DASHBOARD_SESSION_HOURS (default 168 = 7 days). Every request
+ *  in the second half of a session renews it, so a dashboard in daily use never logs out. */
+export function sessionMaxAge(): number {
+  const hours = Number(process.env.DASHBOARD_SESSION_HOURS || 168);
+  return Math.round((Number.isFinite(hours) && hours > 0 ? hours : 168) * 3600);
+}
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -38,13 +44,18 @@ async function key(): Promise<CryptoKey> {
 }
 
 export async function createSession(user: string): Promise<string> {
-  const payload = `${b64url(enc.encode(user))}.${Math.floor(Date.now() / 1000) + MAX_AGE}`;
+  const payload = `${b64url(enc.encode(user))}.${Math.floor(Date.now() / 1000) + sessionMaxAge()}`;
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await key(), enc.encode(payload)));
   return `${payload}.${b64url(sig)}`;
 }
 
 /** The logged-in user name, or null if the cookie is missing, expired or forged. */
 export async function readSession(token: string | undefined): Promise<string | null> {
+  return (await readSessionInfo(token))?.user ?? null;
+}
+
+/** User and expiry (unix seconds) of a valid session cookie, else null. */
+export async function readSessionInfo(token: string | undefined): Promise<{ user: string; exp: number } | null> {
   if (!token) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -59,7 +70,7 @@ export async function readSession(token: string | undefined): Promise<string | n
     );
     if (!ok) return null;
     const user = dec.decode(fromB64url(userPart));
-    return user === authConfig().user ? user : null;
+    return user === authConfig().user ? { user, exp: Number(expPart) } : null;
   } catch {
     return null;
   }
@@ -72,4 +83,9 @@ export function safeEqual(a: string, b: string): boolean {
   let diff = x.length ^ y.length;
   for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
   return diff === 0;
+}
+
+/** Cookie options shared by login and renewal. */
+export function cookieOptions(https: boolean) {
+  return { httpOnly: true, sameSite: "lax" as const, secure: https, path: "/", maxAge: sessionMaxAge() };
 }

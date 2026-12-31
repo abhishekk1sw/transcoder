@@ -135,3 +135,16 @@ export type WebhookSettings = {
 };
 
 export type WebhookTest = { ok: boolean; status: number | null; ms: number; response: string; signed: boolean };
+
+export type HistoryDay = { date: string; done: number; failed: number; hours: number };
+export type History = { days: HistoryDay[] };
+
+/** Read-only .env settings from /api/config (no secrets). */
+export type ServerConfig = {
+  encoding: { cpu_mode: string; cpu_mode_setting: string; cpu_preset: string; cpu_two_pass: boolean; cpu_crf: number; cpu_peak_ratio: number;
+    cpu_threads: number; cpu_chunk_seconds: number; cpu_chunk_threads: number; force_cpu: boolean };
+  capacity: { max_transcode_files: number; cpu_jobs: number; gpus: number[]; gpu_jobs_per_gpu: number; gpu_usage_limit: number; repack_jobs: number; upload_jobs: number };
+  storage: { stage_output: string; local_work_dir: string; defer_upload: boolean; move_failed: boolean; packaging_log_dir: string; ffmpeg_log_dir: string };
+  encryption: { aes_key_uri: string; aes_key_dir: string; aes_key_in_hls: boolean; aes_key_file_name: string };
+  tools: { ffmpeg: string; packager: string; packager_drm: string };
+};

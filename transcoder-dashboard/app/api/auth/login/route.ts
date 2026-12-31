@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { COOKIE, MAX_AGE, authConfig, createSession, safeEqual } from "@/lib/session";
+import { COOKIE, authConfig, cookieOptions, createSession, safeEqual } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -39,12 +39,6 @@ export async function POST(req: NextRequest) {
 
   const https = req.nextUrl.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
   const res = isForm ? redirect(next) : NextResponse.json({ ok: true, user: cfg.user });
-  res.cookies.set(COOKIE, await createSession(cfg.user), {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: https,
-    path: "/",
-    maxAge: MAX_AGE,
-  });
+  res.cookies.set(COOKIE, await createSession(cfg.user), cookieOptions(https));
   return res;
 }

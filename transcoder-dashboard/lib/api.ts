@@ -14,6 +14,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const msg = (body as { error?: string } | null)?.error ?? `HTTP ${res.status}`;
+    if (res.status === 401 && (body as { login?: boolean } | null)?.login && typeof window !== "undefined") {
+      // session ended (expired, or the password / secret changed): go to the login page and come back here
+      const here = window.location.pathname + window.location.search;
+      window.location.assign("/login?next=" + encodeURIComponent(here));
+    }
     throw new Error(msg);
   }
   return body as T;

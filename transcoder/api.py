@@ -226,6 +226,62 @@ def stats(environ) -> Response:
     })
 
 
+def history(environ) -> Response:
+    """Finished jobs per day for the dashboard chart: done, failed and hours of video, from
+    query_mgr plus query_status (rows already moved out of query_mgr). ?days=14 (max 90)."""
+    from datetime import date, timedelta
+    q = _query(environ)
+    days = max(1, min(90, int(q["days"]) if q.get("days", "").isdigit() else 14))
+    since = (date.today() - timedelta(days=days - 1)).isoformat()
+    sql = ("SELECT d, SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), SUM(CASE WHEN status IN (5, 404) THEN 1 ELSE 0 END),"
+           " SUM(CASE WHEN status = 2 THEN duration + 0 ELSE 0 END) FROM ("
+           " SELECT LEFT(created_at, 10) AS d, status, duration FROM query_mgr"
+           "  WHERE status IN (2, 5, 404) AND created_at >= %s"
+           " UNION ALL"
+           " SELECT LEFT(created_at, 10) AS d, status, duration FROM query_status"
+           "  WHERE created_at >= %s AND entryid NOT IN (SELECT entryid FROM query_mgr)"
+           ") t GROUP BY d ORDER BY d")
+    try:
+        rows = {r[0]: r for r in db.fetch_all(sql, (since, since))}
+    except Exception as e:
+        return _error("history unavailable: %s" % e, "500 Internal Server Error")
+    out = []
+    for i in range(days):
+        d = (date.today() - timedelta(days=days - 1 - i)).isoformat()
+        r = rows.get(d)
+        out.append({"date": d, "done": int(r[1] or 0) if r else 0, "failed": int(r[2] or 0) if r else 0,
+                    "hours": round(float(r[3] or 0) / 3600, 2) if r else 0.0})
+    return _json({"days": out})
+
+
+def settings_config(environ) -> Response:
+    """Read-only view of the transcoder's .env settings (no secrets) for the Settings page."""
+    import encode
+    return _json({
+        "encoding": {
+            "cpu_mode": encode.cpu_mode(), "cpu_mode_setting": config.CPU_MODE, "cpu_preset": config.CPU_PRESET,
+            "cpu_two_pass": config.CPU_TWO_PASS, "cpu_crf": config.CPU_CRF, "cpu_peak_ratio": config.CPU_PEAK_RATIO,
+            "cpu_threads": config.CPU_THREADS, "cpu_chunk_seconds": config.CPU_CHUNK_SECONDS,
+            "cpu_chunk_threads": config.CPU_CHUNK_THREADS, "force_cpu": config.FORCE_CPU,
+        },
+        "capacity": {
+            "max_transcode_files": config.MAX_TRANSCODE_FILES, "cpu_jobs": config.CPU_JOBS, "gpus": config.GPUS,
+            "gpu_jobs_per_gpu": config.GPU_JOBS_PER_GPU, "gpu_usage_limit": config.GPU_USAGE_LIMIT,
+            "repack_jobs": config.REPACK_JOBS, "upload_jobs": config.UPLOAD_JOBS,
+        },
+        "storage": {
+            "stage_output": config.STAGE_OUTPUT, "local_work_dir": str(config.LOCAL_WORK_DIR),
+            "defer_upload": config.DEFER_UPLOAD, "move_failed": config.MOVE_FAILED,
+            "packaging_log_dir": str(config.PACKAGING_LOG_DIR), "ffmpeg_log_dir": str(config.FFMPEG_LOG_DIR),
+        },
+        "encryption": {
+            "aes_key_uri": config.AES_KEY_URI, "aes_key_dir": str(config.AES_KEY_DIR),
+            "aes_key_in_hls": config.AES_KEY_IN_HLS, "aes_key_file_name": config.AES_KEY_FILE_NAME,
+        },
+        "tools": {"ffmpeg": str(config.FFMPEG), "packager": str(config.PACKAGER), "packager_drm": str(config.PACKAGER_DRM)},
+    })
+
+
 ARCHIVE_LIST = ["entryid", "name", "publisherID", "srv_id", "status", "warning", "created_at", "started_at",
                 "finished_at", "duration", "is_packing"]
 
@@ -463,6 +519,10 @@ def dispatch(environ, path: str) -> Response:
         return stats(environ)
     if parts == ["jobs"]:
         return jobs(environ)
+    if parts == ["history"]:
+        return history(environ)
+    if parts == ["config"]:
+        return settings_config(environ)
     if parts == ["settings"]:
         return settings_save(environ) if method == "POST" else settings_get(environ)
     if parts == ["webhook", "test"]:

@@ -1,16 +1,24 @@
-# Transcoder dashboard (Next.js 14)
+# PlanetOTT Transcoder dashboard (Next.js 14)
 
 Shows every job in `query_mgr` live: queues, the shared transcode limit, running jobs with
 progress, GPU / CPU / memory / disk, which services are up, and for any failure the **exact error**
 (the ffmpeg, Shaka Packager or Python output) with the full logs.
 
+Left sidebar navigation, light / dark / system theme (top right, remembered per browser), a global
+search (press `/`, type an entry ID to open it), and a collapsible sidebar. Works on phones (menu button).
+
 | Page | What it shows |
 |---|---|
-| `/` | counts, limit (x / 4), running jobs with progress, recent failures, workers, GPU, server, services |
-| `/jobs` | every job, filter by Running / Queued / Failed / Done, search entry id or name, publisherID, result code |
-| `/jobs/<entryid>` | pipeline step it is on (or failed at), exact error, source + renditions, live ffmpeg / packager logs, Retry, webhook status + Send now |
-| `/settings` | default webhook URL, a URL + secret per publisher ID, events, delete after delivery, Send test, deliveries waiting or failed |
-| `/login` | login page; **Log out** sits at the top right |
+| `/` Overview | alerts (services down, webhooks that gave up, full disk), KPI cards, 7/14/30-day throughput chart (done vs failed, hours of video), worker slots per queue, running jobs, recent failures, server health |
+| `/jobs` | tabs with counts (Running / Queued / Failed / Done), search, publisher, result code, column chooser, page size, select rows to **Retry**, **Resend webhook** or **Copy IDs** |
+| `/jobs/<entryid>` | summary cards, pipeline step it is on (or failed at), exact error, tabs: Details (timeline, source, renditions), Logs (live ffmpeg / packager), Webhook (route, URL, Send now); Retry |
+| `/webhooks` | webhook on/off, waiting and gave-up deliveries with last error, Resend / Resend all, sample payload |
+| `/system` | CPU load, memory, disks, each GPU (NVENC / NVDEC / memory / temperature), every service with its PID |
+| `/settings` | Webhook (editable: default URL, per-publisher URLs + secrets, events, retries, cleanup, Send test) and read-only Encoding, Storage & upload, Encryption values from the server's `.env` |
+| `/login` | sign-in page; **Log out** is in the user menu at the top right |
+
+The Overview chart reads `GET /api/history?days=14` and the read-only settings read `GET /api/config`
+(no secrets), both added to `transcoder/api.py` with this version: update the transcoder too.
 
 The browser only talks to this app. Its `/api/transcoder/*` route forwards to the transcoder's
 `/api/*` with the token, so `TRANSCODER_API_TOKEN` never reaches the browser.

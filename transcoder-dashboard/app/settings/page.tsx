@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
-import { FormEvent, useEffect, useState } from "react";
-import { Badge, Card, Empty, ErrorBanner, Skeleton, StatusBadge } from "@/components/ui";
+import { FormEvent, useEffect, useState, type ReactNode } from "react";
+import { Icon } from "@/components/Icon";
+import { Badge, Card, CopyButton, ErrorBanner, PageHeader, Skeleton, useToast } from "@/components/ui";
 import { api, apiPost, usePoll } from "@/lib/api";
-import type { JobList, PublisherWebhook, WebhookSettings, WebhookTest } from "@/lib/types";
+import type { PublisherWebhook, ServerConfig, WebhookSettings, WebhookTest } from "@/lib/types";
 
 /** A publisher row being edited. secret "" = keep the saved one. */
 type Row = PublisherWebhook & { key: number; id_before: string; secret: string; removeSecret: boolean };
@@ -13,84 +13,104 @@ const toRows = (list: PublisherWebhook[] = []): Row[] =>
   list.map((p) => ({ ...p, key: nextKey++, id_before: p.publisher_id, secret: "", removeSecret: false }));
 const rowSecret = (r: Row) => (r.removeSecret ? "" : r.secret ? r.secret : null);   // null = keep
 
-const SAMPLE = `POST <your URL>
-Content-Type: application/json
-X-Transcoder-Event: job.done            (job.failed, job.test)
-X-Transcoder-Delivery: rd_q_3nae2k0c-1  (entry id - attempt)
-X-Transcoder-Signature: sha256=<HMAC-SHA256 of the raw body with your secret>
-
-{
-  "event": "job.done",
-  "sent_at": "2026-12-18T10:14:37+00:00",
-  "entryid": "rd_q_3nae2k0c",
-  "status": 2,
-  "error": "SNF",
-  "error_detail": null,
-  "publisherID": "pub_reeldrama",
-  "srv_id": "srv1",
-  "name": "Episode 1",
-  "duration": 1520.4,
-  "worker": "cpu",
-  "stage": "done",
-  "created_at": "2026-12-18 15:44:13",
-  "started_at": "15:44:16",
-  "finished_at": "15:59:25",
-  "is_packing": 0,
-  "sprite_frame": 100,
-  "sprite_duration": 15,
-  "drm": false,
-  "output": {
-    "hls": "/dest/hls/rd_q_3nae2k0c/a.m3u8",
-    "renditions": [{ "vbr": 4200, "width": 1920, "height": 1080,
-                     "mp4": "/dest/mp4/rd_q_3nae2k0c_4200.mp4" }],
-    "thumbnail": "/thumbs/rd_q_3nae2k0c.jpg",
-    "sprite": { "path": "/sprites/rd_q_3nae2k0c.webp", "frames": 100, "interval": 15 }
-  }
-}`;
+type Section = "webhook" | "encoding" | "storage" | "security";
+const SECTIONS: { key: Section; label: string; icon: string; hint: string }[] = [
+  { key: "webhook", label: "Webhook", icon: "webhook", hint: "Where finished jobs are sent" },
+  { key: "encoding", label: "Encoding", icon: "cpu", hint: "CPU / GPU and capacity" },
+  { key: "storage", label: "Storage & upload", icon: "disk", hint: "Staging and S3 upload" },
+  { key: "security", label: "Encryption", icon: "lock", hint: "AES-128 HLS keys" },
+];
 
 export default function SettingsPage() {
+  const [section, setSection] = useState<Section>("webhook");
+  useEffect(() => {
+    const h = window.location.hash.slice(1) as Section;
+    if (SECTIONS.some((s) => s.key === h)) setSection(h);
+  }, []);
+  const go = (s: Section) => { setSection(s); history.replaceState(null, "", `#${s}`); };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Settings" description="Webhook delivery is edited here and applies at once. Encoding, storage and encryption come from the server's .env." />
+      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <nav className="flex gap-1 overflow-x-auto lg:flex-col">
+          {SECTIONS.map((s) => (
+            <button key={s.key} onClick={() => go(s.key)}
+              className={`flex shrink-0 items-start gap-3 rounded-lg px-3 py-2.5 text-left transition ${section === s.key ? "bg-surface shadow-card ring-1 ring-line" : "hover:bg-sunken"}`}>
+              <Icon name={s.icon} className={`mt-0.5 h-4 w-4 ${section === s.key ? "text-brand" : "text-ink-3"}`} />
+              <span>
+                <span className={`block text-sm ${section === s.key ? "font-medium text-ink" : "text-ink-2"}`}>{s.label}</span>
+                <span className="hidden text-xs text-ink-3 lg:block">{s.hint}</span>
+              </span>
+            </button>
+          ))}
+        </nav>
+        <div className="min-w-0 space-y-6">
+          {section === "webhook" ? <WebhookSection /> : <ConfigSection section={section} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------ webhook
+
+function WebhookSection() {
   const [saved, setSaved] = useState<WebhookSettings | null>(null);
   const [known, setKnown] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-
   const load = () =>
     api<{ webhook: WebhookSettings; known_publishers?: string[] }>("settings")
       .then((d) => { setSaved(d.webhook); setKnown(d.known_publishers ?? []); setLoadError(null); })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
   useEffect(() => { load(); }, []);
+  if (loadError) return <ErrorBanner message={loadError} onRetry={load} />;
+  if (!saved) return <Skeleton className="h-96" />;
+  return <WebhookForm saved={saved} known={known} onSaved={setSaved} />;
+}
 
+function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: ReactNode; description?: ReactNode }) {
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold">Settings</h1>
-        <p className="text-sm text-slate-500">
-          Webhook for finished jobs: one URL per publisher ID, plus a default URL for the rest. Saved on the transcoder server; no restart needed.
-        </p>
-      </div>
-      {loadError && <ErrorBanner message={loadError} onRetry={load} />}
-      {!saved ? (!loadError && <Skeleton className="h-96" />) : <WebhookForm saved={saved} known={known} onSaved={setSaved} />}
-      <Deliveries />
-      <Card title="What your endpoint receives">
-        <p className="mb-3 text-sm text-slate-600">
-          One POST per finished job. Reply with any 2xx status to confirm. Other replies, or no reply within the timeout,
-          are retried after 1, 5, 15, 30 and then every 60 minutes until the attempt limit. A job can arrive more than
-          once (for example after a resend), so make your endpoint ignore an <code className="font-mono text-xs">entryid</code> +{" "}
-          <code className="font-mono text-xs">event</code> it has already processed. Check the signature with your secret
-          before trusting the body.
-        </p>
-        <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] leading-relaxed text-slate-200">{SAMPLE}</pre>
-      </Card>
+    <label className="flex cursor-pointer items-start justify-between gap-6">
+      <span>
+        <span className="block text-sm font-medium text-ink">{label}</span>
+        {description && <span className="mt-0.5 block text-xs text-ink-3">{description}</span>}
+      </span>
+      <span className="relative mt-0.5 inline-flex shrink-0">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" />
+        <span className="h-5 w-9 rounded-full bg-line-strong transition peer-checked:bg-brand peer-focus-visible:ring-2 peer-focus-visible:ring-brand/40" />
+        <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition peer-checked:translate-x-4" />
+      </span>
+    </label>
+  );
+}
+
+function TestResult({ test, error }: { test: WebhookTest | null; error: string | null }) {
+  if (!test && !error) return null;
+  const ok = !!test?.ok && !error;
+  return (
+    <div className={`rounded-lg border p-3 text-sm ${ok ? "border-emerald-500/30 bg-emerald-500/[0.06]" : "border-rose-500/30 bg-rose-500/[0.06]"}`}>
+      {error ? <span className="text-rose-700 dark:text-rose-300">{error}</span> : test && (
+        <>
+          <div className={`flex items-center gap-2 font-medium ${ok ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"}`}>
+            <Icon name={ok ? "check" : "failed"} className="h-4 w-4" />
+            {test.ok ? "Delivered" : "Not delivered"} · {test.status ? `HTTP ${test.status}` : "no response"} · {test.ms} ms · {test.signed ? "signed" : "unsigned"}
+          </div>
+          {test.response && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs text-ink-2">{test.response}</pre>}
+        </>
+      )}
     </div>
   );
 }
 
 function WebhookForm({ saved, known, onSaved }: { saved: WebhookSettings; known: string[]; onSaved: (s: WebhookSettings) => void }) {
+  const toast = useToast();
   const [form, setForm] = useState(saved);
   const [rows, setRows] = useState<Row[]>(() => toRows(saved.publishers));
   const [secret, setSecret] = useState("");          // empty = keep the saved one
   const [removeSecret, setRemoveSecret] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [test, setTest] = useState<WebhookTest | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -100,10 +120,10 @@ function WebhookForm({ saved, known, onSaved }: { saved: WebhookSettings; known:
     set("events", form.events.includes(e) ? form.events.filter((x) => x !== e) : [...form.events, e]);
   const secretValue = removeSecret ? "" : secret ? secret : null;   // null = keep
 
-  const save = async (ev: FormEvent) => {
-    ev.preventDefault();
+  const save = async (ev?: FormEvent) => {
+    ev?.preventDefault();
     setSaving(true);
-    setMessage(null);
+    setSaveError(null);
     try {
       const res = await apiPost<{ webhook: WebhookSettings }>("settings", {
         webhook: {
@@ -120,9 +140,9 @@ function WebhookForm({ saved, known, onSaved }: { saved: WebhookSettings; known:
       setRows(toRows(res.webhook.publishers));
       setSecret("");
       setRemoveSecret(false);
-      setMessage({ ok: true, text: "Saved." });
+      toast("Webhook settings saved");
     } catch (e) {
-      setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
@@ -146,96 +166,90 @@ function WebhookForm({ saved, known, onSaved }: { saved: WebhookSettings; known:
       JSON.stringify((saved.publishers ?? []).map(({ publisher_id, name, url, enabled }) => ({ publisher_id, name, url, enabled }))) ||
     rows.some((r) => r.secret !== "" || r.removeSecret);
   const dirty = JSON.stringify({ ...form, publishers: [] }) !== JSON.stringify({ ...saved, publishers: [] }) || secret !== "" || removeSecret || rowsDirty;
+  const discard = () => { setForm(saved); setRows(toRows(saved.publishers)); setSecret(""); setRemoveSecret(false); setSaveError(null); };
 
   return (
-    <Card title="Webhook" action={saved.enabled ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>}>
-      <form onSubmit={save} className="space-y-5">
-        <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
-          <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />
-          Send finished jobs to the webhook
-        </label>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <label className="block text-sm text-slate-700 md:col-span-2">
-            Default URL <span className="text-slate-400">(publishers without their own URL below; leave empty to send only those listed)</span>
-            <input value={form.url} onChange={(e) => set("url", e.target.value)} placeholder="https://cms.example.com/hooks/transcoder"
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-slate-400" />
-          </label>
-          <label className="block text-sm text-slate-700">
-            Signing secret <span className="text-slate-400">(optional)</span>
-            <input type="password" value={secret} disabled={removeSecret} onChange={(e) => setSecret(e.target.value)}
-              placeholder={saved.has_secret ? "•••••••• saved · type to replace" : "used for X-Transcoder-Signature"}
-              autoComplete="new-password"
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-slate-400 disabled:bg-slate-50" />
-            {saved.has_secret && (
-              <span className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
-                <input type="checkbox" checked={removeSecret} onChange={(e) => setRemoveSecret(e.target.checked)} /> Remove the saved secret
-              </span>
-            )}
-          </label>
-          <div className="text-sm text-slate-700">
-            Send when a job
-            <div className="mt-2 flex gap-4">
-              <label className="flex items-center gap-1.5"><input type="checkbox" checked={form.events.includes("done")} onChange={() => toggleEvent("done")} /> finishes</label>
-              <label className="flex items-center gap-1.5"><input type="checkbox" checked={form.events.includes("failed")} onChange={() => toggleEvent("failed")} /> fails</label>
+    <form onSubmit={save} className="space-y-6 pb-16">
+      <Card title="Delivery" description="Each finished job is POSTed once as JSON; non-2xx replies are retried."
+        action={saved.enabled ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>}>
+        <div className="space-y-5">
+          <Toggle checked={form.enabled} onChange={(v) => set("enabled", v)} label="Send finished jobs to the webhook"
+            description="Turn off to stop all deliveries. Jobs finished while off are not sent later." />
+          <div className="border-t border-line pt-5">
+            <div className="label">Send when a job</div>
+            <div className="flex gap-2">
+              {(["done", "failed"] as const).map((e) => (
+                <button type="button" key={e} onClick={() => toggleEvent(e)}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition ${form.events.includes(e) ? "border-brand/40 bg-brand-soft text-brand-ink" : "border-line text-ink-2 hover:bg-sunken"}`}>
+                  <Icon name={form.events.includes(e) ? "check" : "plus"} className="h-3.5 w-3.5" />{e === "done" ? "Finishes" : "Fails"}
+                </button>
+              ))}
             </div>
           </div>
         </div>
+      </Card>
 
-        <PublisherRows rows={rows} setRows={setRows} known={known} />
-
-        <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-          <input type="checkbox" className="mt-0.5" checked={form.delete_after_delivery} onChange={(e) => set("delete_after_delivery", e.target.checked)} />
-          <span>
-            <span className="font-medium text-slate-800">Delete finished jobs after delivery</span>
-            <span className="block text-xs text-slate-500">
-              After a 2xx reply, the job is copied to <code className="font-mono">query_status</code> and removed from{" "}
-              <code className="font-mono">query_mgr</code>, so it leaves this dashboard. Failed jobs are never deleted.
-            </span>
-          </span>
-        </label>
-
-        <div className="grid gap-4 sm:grid-cols-2 md:w-1/2">
-          <label className="block text-sm text-slate-700">
-            Attempts before giving up
-            <input type="number" min={1} max={50} value={form.max_attempts} onChange={(e) => set("max_attempts", Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400" />
-          </label>
-          <label className="block text-sm text-slate-700">
-            Timeout (seconds)
-            <input type="number" min={2} max={60} value={form.timeout} onChange={(e) => set("timeout", Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400" />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-          <button disabled={saving || !dirty} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40">
-            {saving ? "Saving…" : "Save"}
-          </button>
-          <button type="button" onClick={sendTest} disabled={testing || !form.url.trim()}
-            className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-40">
-            {testing ? "Sending…" : "Test default URL"}
-          </button>
-          {message && <span className={`text-sm ${message.ok ? "text-emerald-700" : "text-rose-700"}`}>{message.text}</span>}
-        </div>
-
-        {(test || testError) && (
-          <div className={`rounded-lg border p-3 text-sm ${test?.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
-            {testError ? (
-              <span className="text-rose-800">{testError}</span>
-            ) : test && (
-              <>
-                <div className={`font-medium ${test.ok ? "text-emerald-800" : "text-rose-800"}`}>
-                  {test.ok ? "Delivered" : "Not delivered"} · {test.status ? `HTTP ${test.status}` : "no response"} · {test.ms} ms
-                  {test.signed ? " · signed" : " · unsigned"}
-                </div>
-                {test.response && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs text-slate-700">{test.response}</pre>}
-              </>
+      <Card title="Default endpoint" description="Used for publishers without their own URL below. Leave empty to send only to listed publishers.">
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <label className="label" htmlFor="wh-url">URL</label>
+            <input id="wh-url" value={form.url} onChange={(e) => set("url", e.target.value)} placeholder="https://cms.example.com/hooks/transcoder" className="input font-mono" />
+          </div>
+          <div>
+            <label className="label" htmlFor="wh-secret">Signing secret <span className="font-normal text-ink-3">· optional</span></label>
+            <input id="wh-secret" type="password" value={secret} disabled={removeSecret} onChange={(e) => setSecret(e.target.value)}
+              placeholder={saved.has_secret ? "•••••••• saved · type to replace" : "signs X-Transcoder-Signature"} autoComplete="new-password" className="input font-mono" />
+            {saved.has_secret && (
+              <label className="hint flex cursor-pointer items-center gap-1.5">
+                <input type="checkbox" className="accent-[rgb(var(--brand))]" checked={removeSecret} onChange={(e) => setRemoveSecret(e.target.checked)} /> Remove the saved secret
+              </label>
             )}
           </div>
-        )}
-      </form>
-    </Card>
+          <div className="flex items-end">
+            <button type="button" onClick={sendTest} disabled={testing || !form.url.trim()} className="btn-secondary">
+              <Icon name="send" className="h-4 w-4" />{testing ? "Sending…" : "Send test event"}
+            </button>
+          </div>
+          <div className="md:col-span-2"><TestResult test={test} error={testError} /></div>
+        </div>
+      </Card>
+
+      <PublisherRows rows={rows} setRows={setRows} known={known} />
+
+      <Card title="Retries & cleanup">
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 md:max-w-md">
+            <div>
+              <label className="label" htmlFor="wh-att">Attempts before giving up</label>
+              <input id="wh-att" type="number" min={1} max={50} value={form.max_attempts} onChange={(e) => set("max_attempts", Number(e.target.value))} className="input" />
+            </div>
+            <div>
+              <label className="label" htmlFor="wh-to">Timeout (seconds)</label>
+              <input id="wh-to" type="number" min={2} max={60} value={form.timeout} onChange={(e) => set("timeout", Number(e.target.value))} className="input" />
+            </div>
+          </div>
+          <p className="hint -mt-2">Retried after 1, 5, 15, 30, then every 60 minutes.</p>
+          <div className="border-t border-line pt-5">
+            <Toggle checked={form.delete_after_delivery} onChange={(v) => set("delete_after_delivery", v)} label="Remove finished jobs after delivery"
+              description={<>After a 2xx reply the job is copied to <code className="font-mono">query_status</code> and removed from <code className="font-mono">query_mgr</code>. Failed jobs move to <code className="font-mono">query_failed</code> when MOVE_FAILED is on.</>} />
+          </div>
+        </div>
+      </Card>
+
+      {/* sticky save bar */}
+      <div className={`fixed inset-x-0 bottom-0 z-20 transition lg:pl-60 ${dirty || saveError ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-full opacity-0"}`}>
+        <div className="mx-auto max-w-[1400px] px-4 pb-4 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 shadow-pop">
+            <Icon name="info" className="h-4 w-4 text-brand" />
+            <span className="text-sm text-ink">{saveError ? <span className="text-rose-600 dark:text-rose-400">{saveError}</span> : "You have unsaved changes"}</span>
+            <div className="ml-auto flex gap-2">
+              <button type="button" onClick={discard} className="btn-ghost">Discard</button>
+              <button disabled={saving || !dirty} className="btn-primary">{saving ? "Saving…" : "Save changes"}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </form>
   );
 }
 
@@ -262,76 +276,59 @@ function PublisherRows({ rows, setRows, known }: { rows: Row[]; setRows: (f: (r:
     }
   };
 
-  const input = "w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm outline-none focus:border-slate-400 disabled:bg-slate-50";
   return (
-    <div className="rounded-lg border border-slate-200">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5">
-        <div>
-          <div className="text-sm font-medium text-slate-800">URL per publisher ID</div>
-          <div className="text-xs text-slate-500">
-            A job goes to the URL of its <code className="font-mono">publisherID</code>. A switched-off row sends that publisher nothing, even with a default URL.
-          </div>
-        </div>
-        <button type="button" onClick={add} className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">
-          + Add publisher
-        </button>
-      </div>
+    <Card title="Publisher endpoints" padded={false}
+      description="A job goes to the URL of its publisherID. A switched-off row sends that publisher nothing, even with a default URL."
+      action={<button type="button" onClick={add} className="btn-secondary btn-sm shrink-0"><Icon name="plus" className="h-3.5 w-3.5" />Add publisher</button>}>
       <datalist id="known-publishers">{unlisted.map((k) => <option key={k} value={k} />)}</datalist>
       {rows.length === 0 ? (
-        <div className="px-3 py-4 text-sm text-slate-500">
+        <div className="px-5 py-6 text-sm text-ink-3">
           No publisher URLs: every job uses the default URL.
-          {unlisted.length > 0 && <> Publisher IDs in the queue now: <span className="font-mono text-xs">{unlisted.slice(0, 8).join(", ")}</span>{unlisted.length > 8 ? " …" : ""}</>}
+          {unlisted.length > 0 && <> Publisher IDs in the queue now: <span className="font-mono text-xs text-ink-2">{unlisted.slice(0, 8).join(", ")}</span>{unlisted.length > 8 ? " …" : ""}</>}
         </div>
       ) : (
-        <div className="divide-y divide-slate-100">
+        <div className="divide-y divide-line">
           {rows.map((r) => {
             const t = tests[r.key];
+            const dupe = dupes.has(r.publisher_id.trim());
             return (
-              <div key={r.key} className={`space-y-2 px-3 py-3 ${r.enabled ? "" : "bg-slate-50/60"}`}>
-                <div className="grid gap-2 md:grid-cols-[minmax(0,10rem)_minmax(0,9rem)_minmax(0,1fr)_minmax(0,11rem)]">
-                  <label className="text-xs text-slate-500">
-                    Publisher ID
+              <div key={r.key} className={`space-y-3 px-5 py-4 ${r.enabled ? "" : "bg-sunken/50"}`}>
+                <div className="grid gap-3 md:grid-cols-[minmax(0,10rem)_minmax(0,9rem)_minmax(0,1fr)_minmax(0,11rem)]">
+                  <div>
+                    <label className="label">Publisher ID</label>
                     <input value={r.publisher_id} list="known-publishers" onChange={(e) => update(r.key, { publisher_id: e.target.value })}
-                      placeholder="pub_reeldrama" className={`${input} mt-0.5 font-mono ${dupes.has(r.publisher_id.trim()) ? "border-rose-400" : ""}`} />
-                  </label>
-                  <label className="text-xs text-slate-500">
-                    Label <span className="text-slate-400">(optional)</span>
-                    <input value={r.name} onChange={(e) => update(r.key, { name: e.target.value })} placeholder="name shown here only" className={`${input} mt-0.5`} />
-                  </label>
-                  <label className="text-xs text-slate-500">
-                    URL
-                    <input value={r.url} onChange={(e) => update(r.key, { url: e.target.value })} placeholder="https://cms.example.com/hooks/transcoder"
-                      className={`${input} mt-0.5 font-mono`} />
-                  </label>
-                  <label className="text-xs text-slate-500">
-                    Signing secret
-                    <input type="password" value={r.secret} disabled={r.removeSecret} autoComplete="new-password"
-                      onChange={(e) => update(r.key, { secret: e.target.value })}
-                      placeholder={r.has_secret ? "•••• saved · type to replace" : "optional"} className={`${input} mt-0.5 font-mono`} />
-                  </label>
+                      placeholder="pub_reeldrama" className={`input font-mono ${dupe ? "border-rose-500" : ""}`} />
+                  </div>
+                  <div>
+                    <label className="label">Label</label>
+                    <input value={r.name} onChange={(e) => update(r.key, { name: e.target.value })} placeholder="optional" className="input" />
+                  </div>
+                  <div>
+                    <label className="label">URL</label>
+                    <input value={r.url} onChange={(e) => update(r.key, { url: e.target.value })} placeholder="https://cms.example.com/hooks/transcoder" className="input font-mono" />
+                  </div>
+                  <div>
+                    <label className="label">Signing secret</label>
+                    <input type="password" value={r.secret} disabled={r.removeSecret} autoComplete="new-password" onChange={(e) => update(r.key, { secret: e.target.value })}
+                      placeholder={r.has_secret ? "•••• saved" : "optional"} className="input font-mono" />
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-                  <label className="flex items-center gap-1.5">
-                    <input type="checkbox" checked={r.enabled} onChange={(e) => update(r.key, { enabled: e.target.checked })} /> On
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-2">
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input type="checkbox" className="accent-[rgb(var(--brand))]" checked={r.enabled} onChange={(e) => update(r.key, { enabled: e.target.checked })} /> Enabled
                   </label>
                   {r.has_secret && (
-                    <label className="flex items-center gap-1.5">
-                      <input type="checkbox" checked={r.removeSecret} onChange={(e) => update(r.key, { removeSecret: e.target.checked })} /> Remove saved secret
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input type="checkbox" className="accent-[rgb(var(--brand))]" checked={r.removeSecret} onChange={(e) => update(r.key, { removeSecret: e.target.checked })} /> Remove saved secret
                     </label>
                   )}
-                  <button type="button" onClick={() => test(r)} disabled={t?.busy || !r.url.trim()}
-                    className="rounded-md px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-white disabled:opacity-40">
-                    {t?.busy ? "Sending…" : "Send test"}
-                  </button>
-                  <button type="button" onClick={() => remove(r.key)} className="rounded-md px-2 py-0.5 font-medium text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50">
-                    Remove
-                  </button>
-                  {dupes.has(r.publisher_id.trim()) && <span className="text-rose-700">This publisher ID is listed twice</span>}
-                  {t?.error && <span className="text-rose-700">{t.error}</span>}
+                  <button type="button" onClick={() => test(r)} disabled={t?.busy || !r.url.trim()} className="btn-ghost btn-sm"><Icon name="send" className="h-3.5 w-3.5" />{t?.busy ? "Sending…" : "Send test"}</button>
+                  <button type="button" onClick={() => remove(r.key)} className="btn-ghost btn-sm text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"><Icon name="trash" className="h-3.5 w-3.5" />Remove</button>
+                  {dupe && <span className="text-rose-600 dark:text-rose-400">This publisher ID is listed twice</span>}
+                  {t?.error && <span className="text-rose-600 dark:text-rose-400">{t.error}</span>}
                   {t?.result && (
-                    <span className={t.result.ok ? "text-emerald-700" : "text-rose-700"}>
-                      {t.result.ok ? "Delivered" : "Not delivered"} · {t.result.status ? `HTTP ${t.result.status}` : "no response"} · {t.result.ms} ms
-                      {t.result.signed ? " · signed" : " · unsigned"}
+                    <span className={t.result.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                      {t.result.ok ? "Delivered" : "Not delivered"} · {t.result.status ? `HTTP ${t.result.status}` : "no response"} · {t.result.ms} ms · {t.result.signed ? "signed" : "unsigned"}
                       {!t.result.ok && t.result.response ? ` · ${t.result.response.slice(0, 120)}` : ""}
                     </span>
                   )}
@@ -341,58 +338,89 @@ function PublisherRows({ rows, setRows, known }: { rows: Row[]; setRows: (f: (r:
           })}
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
-function Deliveries() {
-  const failed = usePoll<JobList>("jobs?webhook=failed&limit=50", 10000);
-  const pending = usePoll<JobList>("jobs?webhook=pending&limit=50", 10000);
-  const [busy, setBusy] = useState<string | null>(null);
-  const rows = [...(failed.data?.jobs ?? []), ...(pending.data?.jobs ?? [])];
+// ------------------------------------------------------------------------------------------ read-only .env
 
-  const resend = async (id: string) => {
-    setBusy(id);
-    try {
-      await apiPost(`jobs/${encodeURIComponent(id)}/webhook`);
-      failed.reload();
-      pending.reload();
-    } finally {
-      setBusy(null);
-    }
+function ConfigSection({ section }: { section: Exclude<Section, "webhook"> }) {
+  const { data, error, reload } = usePoll<ServerConfig>("config", 0);
+  if (error) return <ErrorBanner message={error.includes("not found") ? "This transcoder API is older than the dashboard: update transcoder/api.py to see these settings." : error} onRetry={reload} />;
+  if (!data) return <Skeleton className="h-80" />;
+  const yes = (v: boolean) => (v ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>);
+  const e = data.encoding, c = data.capacity, s = data.storage, a = data.encryption;
+
+  const groups: Record<typeof section, { title: string; description: string; rows: [string, string, ReactNode, string?][] }[]> = {
+    encoding: [
+      { title: "CPU encoding", description: "libx264 settings used when a job runs on the CPU", rows: [
+        ["Mode", "CPU_MODE", <><b className="font-medium">{e.cpu_mode}</b>{e.cpu_mode_setting !== e.cpu_mode && <span className="text-ink-3"> (setting: {e.cpu_mode_setting})</span>}</>],
+        ["Preset", "CPU_PRESET", e.cpu_preset],
+        ["Two-pass", "CPU_TWO_PASS", yes(e.cpu_two_pass)],
+        ["CRF", "CPU_CRF", e.cpu_crf > 0 ? String(e.cpu_crf) : "off (bitrate ladder)"],
+        ["Peak ratio", "CPU_PEAK_RATIO", `${e.cpu_peak_ratio}× target bitrate`],
+        ["Threads", "CPU_THREADS", e.cpu_threads ? String(e.cpu_threads) : "all cores"],
+        ["Chunk length", "CPU_CHUNK_SECONDS", `${e.cpu_chunk_seconds} s`, "chunked mode"],
+        ["Force CPU", "FORCE_CPU", yes(e.force_cpu), "skip GPUs entirely"],
+      ] },
+      { title: "Capacity", description: "How many jobs each worker runs at once", rows: [
+        ["Max transcodes", "MAX_TRANSCODE_FILES", c.max_transcode_files ? String(c.max_transcode_files) : "no limit", "GPU + CPU together"],
+        ["CPU jobs", "CPU_JOBS", String(c.cpu_jobs)],
+        ["GPUs", "GPUS", c.gpus.length ? c.gpus.join(", ") : "none"],
+        ["Jobs per GPU", "GPU_JOBS_PER_GPU", String(c.gpu_jobs_per_gpu)],
+        ["GPU usage limit", "GPU_USAGE_LIMIT", `${c.gpu_usage_limit}%`],
+        ["Repack jobs", "REPACK_JOBS", String(c.repack_jobs)],
+        ["Upload jobs", "UPLOAD_JOBS", String(c.upload_jobs)],
+      ] },
+      { title: "Tools", description: "Binaries the pipeline runs", rows: [
+        ["ffmpeg", "FFMPEG", <code key="f" className="font-mono text-xs">{data.tools.ffmpeg}</code>],
+        ["Packager (clear)", "PACKAGER", <code key="p" className="font-mono text-xs">{data.tools.packager}</code>],
+        ["Packager (DRM)", "PACKAGER_DRM", <code key="d" className="font-mono text-xs">{data.tools.packager_drm}</code>],
+      ] },
+    ],
+    storage: [
+      { title: "Output staging", description: "Encode on local disk, then copy to the destination (needed for S3 mounts)", rows: [
+        ["Stage output", "STAGE_OUTPUT", s.stage_output, "auto stages only on mountpoint-s3"],
+        ["Local work folder", "LOCAL_WORK_DIR", <code key="w" className="font-mono text-xs">{s.local_work_dir}</code>],
+        ["Upload queue", "DEFER_UPLOAD", yes(s.defer_upload), "frees the CPU slot while copying"],
+      ] },
+      { title: "Queue cleanup & logs", description: "Where finished jobs and logs go", rows: [
+        ["Move failed jobs", "MOVE_FAILED", yes(s.move_failed), "to query_failed"],
+        ["ffmpeg logs", "FFMPEG_LOG_DIR", <code key="fl" className="font-mono text-xs">{s.ffmpeg_log_dir}</code>],
+        ["Packager logs", "PACKAGING_LOG_DIR", <code key="pl" className="font-mono text-xs">{s.packaging_log_dir}</code>],
+      ] },
+    ],
+    security: [
+      { title: "AES-128 HLS", description: "Jobs with is_aes=1 get a random key per video", rows: [
+        ["Key URI", "AES_KEY_URI", a.aes_key_uri ? <span key="u" className="inline-flex items-center gap-1"><code className="font-mono text-xs">{a.aes_key_uri}</code><CopyButton text={a.aes_key_uri} /></span> : <span className="text-ink-3">not set</span>],
+        ["Key folder", "AES_KEY_DIR", <code key="k" className="font-mono text-xs">{a.aes_key_dir}</code>, "keep on local disk, never in the public bucket"],
+        ["Key next to playlist", "AES_KEY_IN_HLS", yes(a.aes_key_in_hls), "anyone with the URL can fetch it"],
+        ["Key file name", "AES_KEY_FILE_NAME", <code key="n" className="font-mono text-xs">{a.aes_key_file_name}</code>],
+      ] },
+    ],
   };
 
   return (
-    <Card title={`Deliveries waiting or failed (${rows.length})`}>
-      {!failed.data && !pending.data ? <Skeleton className="h-24" /> : rows.length === 0 ? (
-        <Empty>Every finished job has been delivered.</Empty>
-      ) : (
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-              <th className="py-2 font-medium">Entry</th><th className="py-2 font-medium">Publisher</th><th className="py-2 font-medium">Job</th>
-              <th className="py-2 font-medium">Delivery</th><th className="py-2 font-medium">Attempts</th><th className="py-2" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.map((j) => (
-              <tr key={j.entryid}>
-                <td className="py-2"><Link href={`/jobs/${encodeURIComponent(j.entryid)}`} className="font-mono text-[13px] hover:text-sky-700">{j.entryid}</Link></td>
-                <td className="py-2 font-mono text-xs text-slate-600">{j.publisherID || "–"}</td>
-                <td className="py-2"><StatusBadge status={j.status} /></td>
-                <td className="py-2">{j.webhook_status === "failed" ? <Badge tone="red">gave up</Badge> : j.webhook_attempts ? <Badge tone="amber">retrying</Badge> : <Badge>waiting</Badge>}</td>
-                <td className="py-2 tabular-nums text-slate-600">{j.webhook_attempts ?? 0}</td>
-                <td className="py-2 text-right">
-                  <button onClick={() => resend(j.entryid)} disabled={busy === j.entryid}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-40">
-                    {busy === j.entryid ? "Queuing…" : "Resend now"}
-                  </button>
-                </td>
-              </tr>
+    <>
+      <div className="flex items-start gap-3 rounded-xl border border-line bg-sunken/50 px-4 py-3 text-sm text-ink-2">
+        <Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+        <span>Read-only. Change these in the transcoder&apos;s <code className="font-mono text-xs">.env</code>, then restart with <code className="font-mono text-xs">./start_transcoder_tmux.sh</code>.</span>
+      </div>
+      {groups[section].map((g) => (
+        <Card key={g.title} title={g.title} description={g.description} padded={false}>
+          <dl className="divide-y divide-line">
+            {g.rows.map(([label, env, value, note]) => (
+              <div key={env} className="grid gap-1 px-5 py-3 sm:grid-cols-[14rem_minmax(0,1fr)] sm:items-center">
+                <dt>
+                  <div className="text-sm text-ink">{label}</div>
+                  <div className="font-mono text-2xs text-ink-3">{env}</div>
+                </dt>
+                <dd className="min-w-0 break-all text-sm text-ink">{value}{note && <span className="ml-2 text-xs text-ink-3">· {note}</span>}</dd>
+              </div>
             ))}
-          </tbody>
-        </table>
-      )}
-    </Card>
+          </dl>
+        </Card>
+      ))}
+    </>
   );
 }

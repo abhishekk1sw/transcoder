@@ -1,30 +1,55 @@
 "use client";
 
 import Link from "next/link";
+import { HistoryChart } from "@/components/HistoryChart";
+import { Icon } from "@/components/Icon";
 import { JobsTable } from "@/components/JobsTable";
-import { Badge, Card, Empty, ErrorBanner, ErrorCodeBadge, Meter, ProgressBar, Skeleton, Stat, UpdatedAt } from "@/components/ui";
+import { useLive } from "@/components/shell/AppShell";
+import { Callout, Card, Empty, ErrorBanner, ErrorCodeBadge, Meter, PageHeader, Segmented, Skeleton, Slots, Stat, UpdatedAt } from "@/components/ui";
 import { usePoll } from "@/lib/api";
 import { bytes, hours } from "@/lib/format";
-import type { Stats } from "@/lib/types";
+import type { History, Stats } from "@/lib/types";
+import { useState } from "react";
 
-export default function Dashboard() {
-  const { data, error, updatedAt, reload } = usePoll<Stats>("stats", 5000);
-
+export default function Overview() {
+  const { stats, error, updatedAt, reload } = useLive();
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-xl font-semibold">Dashboard</h1>
-          <p className="text-sm text-slate-500">Queues, workers and errors, refreshed every 5 seconds.</p>
+      <PageHeader title="Overview" description="Live queue, capacity and delivery across the transcoder." actions={<UpdatedAt at={updatedAt} error={error} />} />
+      {error && !stats && <ErrorBanner message={error} onRetry={reload} />}
+      {!stats ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-32" />)}</div>
+          <Skeleton className="h-72" />
         </div>
-        <UpdatedAt at={updatedAt} error={error} />
-      </div>
+      ) : <Body s={stats} />}
+    </div>
+  );
+}
 
-      {error && !data && <ErrorBanner message={error} onRetry={reload} />}
-      {!data ? (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} />)}</div>
-      ) : (
-        <Body s={data} />
+function Alerts({ s }: { s: Stats }) {
+  const down = s.services.filter((x) => !x.running && x.name !== "catchup.py" && (x.name !== "webhook_sender.py" || s.webhook?.enabled));
+  const fullDisk = s.system.disks.find((d) => d.total && d.used / d.total >= 0.9);
+  if (!down.length && !s.webhook?.failed && !fullDisk) return null;
+  return (
+    <div className="space-y-3">
+      {down.length > 0 && (
+        <Callout tone="amber" icon="system" title={`${down.length} service${down.length > 1 ? "s" : ""} not running`}
+          action={<Link href="/system" className="btn-secondary btn-sm shrink-0">View system</Link>}>
+          {down.map((d) => <code key={d.name} className="mr-2 font-mono text-xs">{d.name}</code>)}
+          — jobs for these won&apos;t move. Start them with <code className="font-mono text-xs">./start_transcoder_tmux.sh</code>
+        </Callout>
+      )}
+      {s.webhook?.failed > 0 && (
+        <Callout tone="red" icon="webhook" title={`${s.webhook.failed} webhook deliver${s.webhook.failed > 1 ? "ies" : "y"} gave up`}
+          action={<Link href="/webhooks" className="btn-secondary btn-sm shrink-0">Review</Link>}>
+          Those jobs stay in the queue table until delivered. Check the URL, then resend.
+        </Callout>
+      )}
+      {fullDisk && (
+        <Callout tone="red" icon="disk" title={`Disk ${fullDisk.path} is ${Math.round((fullDisk.used / fullDisk.total) * 100)}% full`}>
+          {bytes(fullDisk.free)} left. Transcodes and packaging fail when the disk fills up.
+        </Callout>
       )}
     </div>
   );
@@ -32,151 +57,138 @@ export default function Dashboard() {
 
 function Body({ s }: { s: Stats }) {
   const limitFull = s.limit.max > 0 && s.limit.running >= s.limit.max;
-  const down = s.services.filter((x) => !x.running && x.name !== "catchup.py" && (x.name !== "webhook_sender.py" || s.webhook?.enabled));
-
   return (
     <>
-      {s.webhook?.failed > 0 && (
-        <Link href="/settings" className="block rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 hover:bg-rose-100">
-          <span className="font-medium">{s.webhook.failed} webhook deliver{s.webhook.failed > 1 ? "ies" : "y"} gave up.</span>{" "}
-          Those jobs stay in the queue table until delivered. Open Settings to check the URL and resend.
-        </Link>
-      )}
+      <Alerts s={s} />
 
-      {down.length > 0 && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span className="font-medium">Not running:</span>{" "}
-          {down.map((d) => <code key={d.name} className="mr-2 font-mono text-xs">{d.name}</code>)}
-          <span className="text-amber-800">— jobs for these won&apos;t move. Start them with ./start_transcoder_tmux.sh</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Transcoding now" tone="blue" href="/jobs?group=running"
-          value={<>{s.limit.running}{s.limit.max > 0 && <span className="text-base text-slate-400"> / {s.limit.max}</span>}</>}
-          sub={limitFull ? <span className="font-medium text-amber-700">Max file limit reached · {s.limit.waiting} waiting</span> : `${s.limit.waiting} queued for GPU/CPU`} />
-        <Stat label="Queued" value={s.groups.queued} href="/jobs?group=queued"
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat label="Transcoding now" icon="running" href="/jobs?group=running"
+          value={<>{s.limit.running}{s.limit.max > 0 && <span className="text-lg font-medium text-ink-3"> / {s.limit.max}</span>}</>}
+          sub={limitFull ? <span className="font-medium text-amber-600 dark:text-amber-400">File limit reached · {s.limit.waiting} waiting</span> : `${s.limit.waiting} waiting for a GPU/CPU slot`}
+          footer={s.limit.max > 0 ? <Slots used={s.limit.running} max={s.limit.max} tone={limitFull ? "amber" : "blue"} /> : undefined} />
+        <Stat label="Queued" icon="clock" value={s.groups.queued.toLocaleString()} href="/jobs?group=queued"
           sub={`${s.queues.gpu.queued} GPU · ${s.queues.cpu.queued} CPU · ${s.queues.repack.queued} repack · ${s.queues.new.queued} new`} />
-        <Stat label="Failed" tone={s.groups.failed ? "red" : undefined} value={s.groups.failed} href="/jobs?group=failed"
-          sub={s.totals.failed != null ? `${s.totals.failed.toLocaleString()} in query_failed` : undefined} />
-        <Stat label="Done" tone="green" value={s.groups.done} href="/jobs?group=done"
-          sub={s.totals.completed != null ? `${s.totals.completed.toLocaleString()} completed · ${hours(s.totals.seconds)}` : undefined} />
+        <Stat label="Failed in queue" icon="failed" tone={s.groups.failed ? "red" : undefined} value={s.groups.failed.toLocaleString()} href="/jobs?group=failed&source=queue"
+          sub={s.totals.failed != null ? `${s.totals.failed.toLocaleString()} moved to query_failed` : "Waiting for webhook or retry"} />
+        <Stat label="Completed" icon="check" tone="green" value={(s.totals.completed ?? s.groups.done).toLocaleString()} href="/jobs?group=done"
+          sub={s.totals.seconds != null ? `${hours(s.totals.seconds)} of video delivered` : `${s.groups.done} done in queue`} />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2" title={`Running (${s.running.length})`}
-          action={<Link href="/jobs?group=running" className="text-xs text-sky-700 hover:underline">View all</Link>}>
-          {s.running.length ? <JobsTable jobs={s.running} compact /> : <Empty>Nothing transcoding right now.</Empty>}
-        </Card>
-
-        <Card title="Workers">
-          <div className="space-y-4">
-            {s.limit.max > 0 && (
-              <div>
-                <div className="mb-1 flex justify-between text-xs">
-                  <span className="text-slate-600">Shared limit (GPU + CPU)</span>
-                  <span className="font-medium tabular-nums">{s.limit.running} / {s.limit.max}</span>
-                </div>
-                <ProgressBar value={(s.limit.running / s.limit.max) * 100} tone={limitFull ? "amber" : "blue"} />
-              </div>
-            )}
-            {(["gpu", "cpu", "repack", "catchup", "upload"] as const).map((q) => {
-              const info = s.queues[q];
-              if (!info) return null;
-              return (
-                <div key={q} className="flex items-center justify-between text-sm">
-                  <span className="uppercase text-slate-700">{q}</span>
-                  <span className="tabular-nums text-slate-600">
-                    <span className="font-medium text-slate-900">{info.running ?? 0}</span>/{info.max ?? "—"} running · {info.queued} queued
-                  </span>
-                </div>
-              );
-            })}
-            <Link href="/settings" className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm hover:text-sky-700">
-              <span className="text-slate-700">WEBHOOK</span>
-              <span className="text-slate-600">
-                {s.webhook?.enabled ? (
-                  <>
-                    on → <span className="font-mono text-xs">{s.webhook.host || "no default URL"}</span>
-                    {s.webhook.publishers ? ` + ${s.webhook.publishers} publisher URL${s.webhook.publishers > 1 ? "s" : ""}` : ""} · {s.webhook.pending} waiting
-                  </>
-                ) : "off"}
-              </span>
-            </Link>
-            <div className="border-t border-slate-100 pt-3 text-xs text-slate-500">
-              CPU mode <b className="text-slate-700">{s.config.cpu_mode}</b> · preset <b className="text-slate-700">{s.config.cpu_preset}</b>
-              {s.config.cpu_crf > 0 && <> · CRF <b className="text-slate-700">{s.config.cpu_crf}</b></>}
-              {s.config.force_cpu && <> · <Badge tone="amber">FORCE_CPU on</Badge></>}
-            </div>
-          </div>
-        </Card>
+      <div className="grid gap-6 xl:grid-cols-3">
+        <Throughput />
+        <Capacity s={s} />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2" title="Recent failures"
-          action={<Link href="/jobs?group=failed" className="text-xs text-sky-700 hover:underline">View all</Link>}>
+      <Card title="Running now" description={s.running.length ? `${s.running.length} job${s.running.length > 1 ? "s" : ""} in progress` : undefined} padded={false}
+        action={<Link href="/jobs?group=running" className="link text-xs">View all</Link>}>
+        {s.running.length ? <JobsTable jobs={s.running} compact /> : <Empty icon="running" title="Nothing running">New jobs start as soon as they are queued.</Empty>}
+      </Card>
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <Card className="xl:col-span-2" title="Recent failures" padded={false}
+          action={<Link href="/jobs?group=failed" className="link text-xs">View all</Link>}>
           {s.recent_failed.length ? (
-            <ul className="divide-y divide-slate-100">
+            <ul className="divide-y divide-line">
               {s.recent_failed.map((j) => (
                 <li key={j.entryid}>
-                  <Link href={`/jobs/${encodeURIComponent(j.entryid)}`} className="flex flex-wrap items-center justify-between gap-2 py-2.5 hover:bg-slate-50">
-                    <span>
-                      <span className="font-mono text-[13px] font-medium">{j.entryid}</span>
-                      {j.stage && <span className="ml-2 text-xs text-slate-500">at {j.stage}</span>}
+                  <Link href={`/jobs/${encodeURIComponent(j.entryid)}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition hover:bg-sunken/60">
+                    <span className="min-w-0">
+                      <span className="font-mono text-[13px] font-medium text-ink">{j.entryid}</span>
+                      <span className="ml-2 text-xs text-ink-3">{j.name ? j.name : j.stage ? `at ${j.stage}` : ""}</span>
                     </span>
                     <span className="flex items-center gap-3">
                       <ErrorCodeBadge code={j.error || (j.status === 404 ? "FNF" : null)} />
-                      <span className="text-xs text-slate-400">{j.created_at}</span>
+                      <span className="text-xs tabular-nums text-ink-3">{j.created_at}</span>
+                      <Icon name="chevronRight" className="h-4 w-4 text-ink-3" />
                     </span>
                   </Link>
                 </li>
               ))}
             </ul>
-          ) : (
-            <Empty>No failed jobs.</Empty>
-          )}
+          ) : <Empty icon="check" title="No failures">Every recent job finished cleanly.</Empty>}
         </Card>
-
-        <Card title="Server">
-          <div className="space-y-4">
-            {s.gpus.length ? (
-              s.gpus.map((g) => (
-                <div key={g.index} className="space-y-2">
-                  <div className="text-xs font-medium text-slate-700">GPU {g.index} · {g.name}{g.temp != null && <span className="font-normal text-slate-500"> · {g.temp}°C</span>}</div>
-                  <Meter label="Encoder" value={g.enc} />
-                  <Meter label="Decoder" value={g.dec} />
-                  <Meter label="Memory" value={g.mem_used} max={g.mem_total ?? 1}
-                    detail={g.mem_used != null && g.mem_total ? `${(g.mem_used / 1024).toFixed(1)} / ${(g.mem_total / 1024).toFixed(1)} GB` : undefined} />
-                </div>
-              ))
-            ) : (
-              <p className="text-xs text-slate-500">No GPU found (nvidia-smi unavailable).</p>
-            )}
-            <div className="space-y-2 border-t border-slate-100 pt-3">
-              <Meter label={`CPU load (${s.system.cpus} cores)`} value={s.system.load[0]} max={s.system.cpus}
-                detail={`${s.system.load.join(" · ")}`} />
-              {s.system.mem_total && (
-                <Meter label="Memory" value={s.system.mem_total - (s.system.mem_available ?? 0)} max={s.system.mem_total}
-                  detail={`${bytes(s.system.mem_total - (s.system.mem_available ?? 0))} / ${bytes(s.system.mem_total)}`} />
-              )}
-              {s.system.disks.map((d) => (
-                <Meter key={d.path} label={`Disk ${d.path}`} value={d.used} max={d.total} detail={`${bytes(d.free)} free`} />
-              ))}
-            </div>
-            <div className="border-t border-slate-100 pt-3">
-              <div className="mb-2 text-xs font-medium text-slate-700">Services</div>
-              <ul className="grid grid-cols-1 gap-1 text-xs">
-                {s.services.map((svc) => (
-                  <li key={svc.name} className="flex items-center justify-between">
-                    <span className="font-mono text-slate-700">{svc.name}</span>
-                    {svc.running ? <Badge tone="green">running</Badge> : <Badge tone={svc.name === "catchup.py" ? "gray" : "red"}>stopped</Badge>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </Card>
+        <Health s={s} />
       </div>
     </>
+  );
+}
+
+function Throughput() {
+  const [days, setDays] = useState<"7" | "14" | "30">("14");
+  const { data, error } = usePoll<History>(`history?days=${days}`, 60000);
+  const total = data?.days.reduce((a, d) => ({ done: a.done + d.done, failed: a.failed + d.failed, hours: a.hours + d.hours }), { done: 0, failed: 0, hours: 0 });
+  const rate = total && total.done + total.failed ? Math.round((total.done / (total.done + total.failed)) * 1000) / 10 : null;
+  return (
+    <Card className="xl:col-span-2" title="Throughput" description="Finished jobs per day"
+      action={<Segmented size="sm" value={days} onChange={setDays} options={[{ value: "7", label: "7d" }, { value: "14", label: "14d" }, { value: "30", label: "30d" }]} />}>
+      {error && !data ? <div className="py-10 text-center text-sm text-ink-3">History unavailable: {error}</div> : !data ? <Skeleton className="h-52" /> : (
+        <>
+          <div className="mb-4 flex flex-wrap gap-x-8 gap-y-2">
+            <Figure label="Done" value={total!.done.toLocaleString()} swatch="bg-emerald-500" />
+            <Figure label="Failed" value={total!.failed.toLocaleString()} swatch="bg-rose-500" />
+            <Figure label="Success rate" value={rate == null ? "—" : `${rate}%`} />
+            <Figure label="Video processed" value={`${total!.hours.toLocaleString(undefined, { maximumFractionDigits: 1 })} h`} />
+          </div>
+          <HistoryChart days={data.days} />
+        </>
+      )}
+    </Card>
+  );
+}
+
+function Figure({ label, value, swatch }: { label: string; value: string; swatch?: string }) {
+  return (
+    <div>
+      <div className="flex items-center gap-1.5 text-xs text-ink-3">{swatch && <span className={`h-2 w-2 rounded-sm ${swatch}`} />}{label}</div>
+      <div className="mt-0.5 text-lg font-semibold tabular-nums text-ink">{value}</div>
+    </div>
+  );
+}
+
+function Capacity({ s }: { s: Stats }) {
+  const rows = [
+    { key: "gpu", label: "GPU", icon: "gpu" }, { key: "cpu", label: "CPU", icon: "cpu" }, { key: "repack", label: "Repack", icon: "layers" },
+    { key: "catchup", label: "Catchup", icon: "film" }, { key: "upload", label: "Upload", icon: "upload" },
+  ] as const;
+  return (
+    <Card title="Workers" description="Running / slots and queue depth">
+      <ul className="space-y-4">
+        {rows.map((r) => {
+          const q = s.queues[r.key];
+          if (!q) return null;
+          const max = q.max ?? 0;
+          return (
+            <li key={r.key}>
+              <div className="mb-1.5 flex items-center justify-between text-sm">
+                <span className="flex items-center gap-2 text-ink"><Icon name={r.icon} className="h-4 w-4 text-ink-3" />{r.label}</span>
+                <span className="text-xs tabular-nums text-ink-3"><b className="font-semibold text-ink">{q.running ?? 0}</b>/{max || "—"} · {q.queued} queued</span>
+              </div>
+              {max > 0 ? <Slots used={q.running ?? 0} max={max} tone={r.key === "upload" || r.key === "repack" || r.key === "catchup" ? "violet" : "blue"} /> : <div className="h-1.5 rounded-full bg-sunken" />}
+            </li>
+          );
+        })}
+      </ul>
+      <Link href="/webhooks" className="mt-5 flex items-center justify-between rounded-lg border border-line px-3 py-2.5 text-sm transition hover:bg-sunken/60">
+        <span className="flex items-center gap-2 text-ink"><Icon name="webhook" className="h-4 w-4 text-ink-3" />Webhook</span>
+        <span className="text-xs text-ink-3">
+          {s.webhook?.enabled ? <><span className="font-medium text-emerald-600 dark:text-emerald-400">On</span> · {s.webhook.pending} waiting</> : <span className="font-medium">Off</span>}
+        </span>
+      </Link>
+    </Card>
+  );
+}
+
+function Health({ s }: { s: Stats }) {
+  const mem = s.system.mem_total ? s.system.mem_total - (s.system.mem_available ?? 0) : null;
+  const gpu = s.gpus[0];
+  return (
+    <Card title="Server health" action={<Link href="/system" className="link text-xs">Details</Link>}>
+      <div className="space-y-4">
+        <Meter icon="cpu" label={`CPU load · ${s.system.cpus} cores`} value={s.system.load[0]} max={s.system.cpus} detail={s.system.load[0]?.toFixed(2)} />
+        {mem != null && <Meter icon="memory" label="Memory" value={mem} max={s.system.mem_total!} detail={`${bytes(mem)} / ${bytes(s.system.mem_total)}`} />}
+        {gpu && <Meter icon="gpu" label={`GPU ${gpu.index} encoder`} value={gpu.enc ?? gpu.util} />}
+        {s.system.disks.slice(0, 2).map((d) => <Meter key={d.path} icon="disk" label={d.path} value={d.used} max={d.total} detail={`${bytes(d.free)} free`} />)}
+      </div>
+    </Card>
   );
 }

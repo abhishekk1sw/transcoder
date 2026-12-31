@@ -55,7 +55,7 @@ export const TRANSCODE_STAGES = ["queued", "transcoding", "thumbnail", "subtitle
 export const PACKAGE_STAGES = ["queued", "thumbnail", "subtitles", "packaging", "sprite", "done"];
 
 export const GROUPS = [
-  { key: "", label: "All" },
+  { key: "", label: "All jobs" },
   { key: "running", label: "Running" },
   { key: "queued", label: "Queued" },
   { key: "failed", label: "Failed" },
@@ -63,12 +63,18 @@ export const GROUPS = [
 ] as const;
 
 export const toneClasses: Record<Tone, string> = {
-  gray: "bg-slate-100 text-slate-700 ring-slate-200",
-  blue: "bg-sky-50 text-sky-700 ring-sky-200",
-  amber: "bg-amber-50 text-amber-800 ring-amber-200",
-  green: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-  red: "bg-rose-50 text-rose-700 ring-rose-200",
-  violet: "bg-violet-50 text-violet-700 ring-violet-200",
+  gray: "bg-slate-500/10 text-slate-600 ring-slate-500/20 dark:text-slate-300",
+  blue: "bg-blue-500/10 text-blue-700 ring-blue-500/25 dark:text-blue-300",
+  amber: "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300",
+  green: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
+  red: "bg-rose-500/10 text-rose-700 ring-rose-500/25 dark:text-rose-300",
+  violet: "bg-violet-500/10 text-violet-700 ring-violet-500/25 dark:text-violet-300",
+};
+
+/** Solid colour for dots, bars and chart marks. */
+export const toneSolid: Record<Tone, string> = {
+  gray: "bg-slate-400", blue: "bg-blue-500", amber: "bg-amber-500",
+  green: "bg-emerald-500", red: "bg-rose-500", violet: "bg-violet-500",
 };
 
 export const isRunning = (s: number) => s === 11 || s === 21 || s === 31 || s === 41 || s === 50 || s === 51;

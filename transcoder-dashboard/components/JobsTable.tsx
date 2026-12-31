@@ -1,59 +1,110 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { elapsed, seconds } from "@/lib/format";
 import { isRunning } from "@/lib/status";
 import type { Job } from "@/lib/types";
-import { ErrorCodeBadge, ProgressBar, StatusBadge } from "./ui";
+import { CopyButton, ErrorCodeBadge, ProgressBar, StatusBadge } from "./ui";
 
-export function JobsTable({ jobs, compact = false }: { jobs: Job[]; compact?: boolean }) {
+export type Column = "publisher" | "step" | "worker" | "created" | "time" | "length" | "webhook";
+export const ALL_COLUMNS: { key: Column; label: string }[] = [
+  { key: "publisher", label: "Publisher" }, { key: "step", label: "Step / result" }, { key: "worker", label: "Worker" },
+  { key: "created", label: "Created" }, { key: "time", label: "Run time" }, { key: "length", label: "Video length" }, { key: "webhook", label: "Webhook" },
+];
+const COMPACT: Column[] = ["step", "worker", "time"];
+
+const WEBHOOK_TONE: Record<string, string> = {
+  sent: "text-emerald-600 dark:text-emerald-400", pending: "text-amber-600 dark:text-amber-400", failed: "text-rose-600 dark:text-rose-400",
+};
+
+export function JobsTable({ jobs, compact = false, columns, selected, onSelect }: {
+  jobs: Job[]; compact?: boolean; columns?: Column[];
+  selected?: Set<string>; onSelect?: (ids: string[], on: boolean) => void;
+}) {
+  const router = useRouter();
+  const cols = new Set(columns ?? (compact ? COMPACT : ALL_COLUMNS.map((c) => c.key).filter((k) => k !== "webhook")));
+  const allOn = !!selected && jobs.length > 0 && jobs.every((j) => selected.has(j.entryid));
+  const open = (id: string) => router.push(`/jobs/${encodeURIComponent(id)}`);
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
-        <thead>
-          <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-            <th className="py-2 pr-4 font-medium">Entry</th>
-            <th className="py-2 pr-4 font-medium">Status</th>
-            {!compact && <th className="py-2 pr-4 font-medium">Publisher</th>}
-            <th className="py-2 pr-4 font-medium">Step / result</th>
-            <th className="py-2 pr-4 font-medium">Worker</th>
-            {!compact && <th className="py-2 pr-4 font-medium">Created</th>}
-            <th className="py-2 pr-4 font-medium">Time</th>
-            {!compact && <th className="py-2 font-medium">Length</th>}
+        <thead className="bg-sunken/50">
+          <tr className="border-b border-line">
+            {onSelect && (
+              <th className="th w-10 pl-5">
+                <input type="checkbox" checked={allOn} onChange={(e) => onSelect(jobs.map((j) => j.entryid), e.target.checked)}
+                  className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label="Select all" />
+              </th>
+            )}
+            <th className={`th ${onSelect ? "" : "pl-5"}`}>Entry</th>
+            <th className="th">Status</th>
+            {cols.has("publisher") && <th className="th">Publisher</th>}
+            {cols.has("step") && <th className="th">Step / result</th>}
+            {cols.has("worker") && <th className="th">Worker</th>}
+            {cols.has("created") && <th className="th">Created</th>}
+            {cols.has("time") && <th className="th text-right">Run time</th>}
+            {cols.has("length") && <th className="th text-right">Length</th>}
+            {cols.has("webhook") && <th className="th">Webhook</th>}
+            <th className="th w-8 pr-5" />
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
-          {jobs.map((j) => (
-            <tr key={j.entryid} className="group hover:bg-slate-50">
-              <td className="py-2.5 pr-4">
-                <Link href={`/jobs/${encodeURIComponent(j.entryid)}`} className="font-mono text-[13px] font-medium text-slate-900 group-hover:text-sky-700">
-                  {j.entryid}
-                </Link>
-                {j.name && <div className="max-w-[16rem] truncate text-xs text-slate-500">{j.name}</div>}
-              </td>
-              <td className="py-2.5 pr-4"><StatusBadge status={j.status} /></td>
-              {!compact && <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">{j.publisherID || "—"}</td>}
-              <td className="py-2.5 pr-4">
-                {isRunning(j.status) ? (
-                  <div className="w-40">
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="capitalize text-slate-600">{j.stage || "starting"}</span>
-                      {j.progress != null && <span className="tabular-nums text-slate-500">{j.progress}%</span>}
-                    </div>
-                    {j.stage === "transcoding" && <ProgressBar value={j.progress} />}
-                  </div>
-                ) : j.error ? (
-                  <ErrorCodeBadge code={j.error} />
-                ) : (
-                  <span className="text-xs capitalize text-slate-500">{j.stage || "—"}</span>
+        <tbody className="divide-y divide-line">
+          {jobs.map((j) => {
+            const on = selected?.has(j.entryid);
+            return (
+              <tr key={j.entryid} onClick={() => open(j.entryid)}
+                className={`group cursor-pointer transition ${on ? "bg-brand/[0.05]" : "hover:bg-sunken/60"}`}>
+                {onSelect && (
+                  <td className="td pl-5" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={!!on} onChange={(e) => onSelect([j.entryid], e.target.checked)}
+                      className="h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]" aria-label={`Select ${j.entryid}`} />
+                  </td>
                 )}
-              </td>
-              <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">{j.worker || "—"}</td>
-              {!compact && <td className="whitespace-nowrap py-2.5 pr-4 text-xs text-slate-500">{j.created_at || "—"}</td>}
-              <td className="whitespace-nowrap py-2.5 pr-4 text-xs tabular-nums text-slate-600">
-                {j.started_at ? elapsed(j.started_at, isRunning(j.status) ? null : j.finished_at) : "—"}
-              </td>
-              {!compact && <td className="py-2.5 text-xs tabular-nums text-slate-600">{seconds(j.duration)}</td>}
-            </tr>
-          ))}
+                <td className={`td max-w-[18rem] ${onSelect ? "" : "pl-5"}`}>
+                  <div className="flex items-center gap-1">
+                    <Link href={`/jobs/${encodeURIComponent(j.entryid)}`} onClick={(e) => e.stopPropagation()}
+                      className="font-mono text-[13px] font-medium text-ink group-hover:text-brand-ink">{j.entryid}</Link>
+                    <CopyButton text={j.entryid} className="opacity-0 group-hover:opacity-100" />
+                  </div>
+                  {j.name && <div className="truncate text-xs text-ink-3" title={j.name}>{j.name}</div>}
+                </td>
+                <td className="td"><StatusBadge status={j.status} /></td>
+                {cols.has("publisher") && <td className="td font-mono text-xs text-ink-2">{j.publisherID || "—"}</td>}
+                {cols.has("step") && (
+                  <td className="td">
+                    {isRunning(j.status) ? (
+                      <div className="w-40">
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="capitalize text-ink-2">{j.stage || "starting"}</span>
+                          {j.progress != null && <span className="tabular-nums text-ink-3">{j.progress}%</span>}
+                        </div>
+                        <ProgressBar value={j.stage === "transcoding" ? j.progress : j.progress ?? 100} striped tone={j.stage === "transcoding" ? "blue" : "violet"} />
+                      </div>
+                    ) : j.error ? <ErrorCodeBadge code={j.error} />
+                      : <span className="text-xs capitalize text-ink-3">{j.stage || "—"}</span>}
+                  </td>
+                )}
+                {cols.has("worker") && <td className="td font-mono text-xs text-ink-2">{j.worker || j.srv_id || "—"}</td>}
+                {cols.has("created") && <td className="td whitespace-nowrap text-xs tabular-nums text-ink-3">{j.created_at || "—"}</td>}
+                {cols.has("time") && (
+                  <td className="td whitespace-nowrap text-right text-xs tabular-nums text-ink-2">
+                    {j.started_at ? elapsed(j.started_at, isRunning(j.status) ? null : j.finished_at) : "—"}
+                  </td>
+                )}
+                {cols.has("length") && <td className="td text-right text-xs tabular-nums text-ink-2">{seconds(j.duration)}</td>}
+                {cols.has("webhook") && (
+                  <td className={`td text-xs capitalize ${WEBHOOK_TONE[j.webhook_status ?? ""] ?? "text-ink-3"}`} title={j.webhook_error ?? undefined}>
+                    {j.webhook_status || "—"}{j.webhook_attempts ? <span className="text-ink-3"> · {j.webhook_attempts}×</span> : null}
+                  </td>
+                )}
+                <td className="td pr-5 text-ink-3">
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 opacity-0 transition group-hover:opacity-100" fill="none" stroke="currentColor" strokeWidth={2}><path d="M9 18l6-6-6-6" /></svg>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

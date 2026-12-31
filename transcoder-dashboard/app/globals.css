@@ -2,5 +2,63 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { color-scheme: light; }
-body { @apply bg-slate-50 text-slate-900 antialiased; }
+/* Design tokens: RGB triplets, used as rgb(var(--x) / alpha) by tailwind.config.ts */
+:root {
+  color-scheme: light;
+  --canvas: 246 247 249;
+  --surface: 255 255 255;
+  --sunken: 243 244 247;
+  --line: 228 231 236;
+  --line-strong: 208 213 221;
+  --ink: 17 24 39;
+  --ink-2: 75 85 99;
+  --ink-3: 135 143 156;
+  --brand: 37 99 235;          /* PlanetOTT blue */
+  --brand-fg: 255 255 255;
+  --brand-soft: 235 241 254;
+  --brand-ink: 29 78 216;
+  --code: 13 17 23;
+}
+.dark {
+  color-scheme: dark;
+  --canvas: 10 12 16;
+  --surface: 18 21 27;
+  --sunken: 25 29 37;
+  --line: 38 43 53;
+  --line-strong: 56 63 76;
+  --ink: 236 239 244;
+  --ink-2: 168 176 189;
+  --ink-3: 112 120 134;
+  --brand: 77 136 255;
+  --brand-fg: 255 255 255;
+  --brand-soft: 24 37 66;
+  --brand-ink: 147 180 255;
+  --code: 7 9 13;
+}
+
+@layer base {
+  body { @apply bg-canvas text-ink antialiased; font-feature-settings: "cv11", "ss01"; }
+  ::selection { @apply bg-brand/20; }
+  * { scrollbar-width: thin; scrollbar-color: rgb(var(--line-strong)) transparent; }
+  input[type="checkbox"] { @apply h-4 w-4 rounded border-line-strong accent-[rgb(var(--brand))]; }
+}
+
+@layer components {
+  .card { @apply rounded-xl border border-line bg-surface shadow-card; }
+  .btn { @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:pointer-events-none disabled:opacity-45; }
+  .btn-primary { @apply btn bg-brand text-brand-fg shadow-sm hover:bg-brand/90; }
+  .btn-secondary { @apply btn border border-line bg-surface text-ink hover:bg-sunken; }
+  .btn-ghost { @apply btn text-ink-2 hover:bg-sunken hover:text-ink; }
+  .btn-danger { @apply btn border border-rose-500/30 bg-surface text-rose-600 hover:bg-rose-500/10 dark:text-rose-400; }
+  .btn-sm { @apply px-2.5 py-1 text-xs; }
+  .input { @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-3 outline-none transition
+                  focus:border-brand/60 focus:ring-2 focus:ring-brand/15 disabled:bg-sunken disabled:text-ink-3; }
+  .label { @apply mb-1.5 block text-xs font-medium text-ink-2; }
+  .hint { @apply mt-1 text-xs text-ink-3; }
+  .th { @apply whitespace-nowrap px-3 py-2.5 text-left text-2xs font-semibold uppercase tracking-wider text-ink-3; }
+  .td { @apply px-3 py-2.5 align-middle; }
+  .kbd { @apply rounded border border-line bg-sunken px-1.5 py-0.5 font-mono text-2xs text-ink-3; }
+  .code-block { @apply overflow-auto rounded-lg bg-code p-3 font-mono text-[11.5px] leading-relaxed text-slate-300; }
+  .link { @apply text-brand-ink hover:underline; }
+}
