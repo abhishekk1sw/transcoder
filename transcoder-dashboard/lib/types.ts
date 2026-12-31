@@ -107,8 +107,10 @@ export type JobSettings = {
   default_audio: string | null;
   sprite: boolean;
   renditions: Rendition[];
-  audio?: { lang: string; path: string; default: boolean }[];
-  subtitle_tracks?: { lang: string; path: string; found: boolean }[];
+  default_audio_lang?: string | null;
+  /** HLS audio tracks: extra language files, then the audio inside the video (source: true) */
+  audio?: { lang: string; path: string; default: boolean; source?: boolean }[];
+  subtitle_tracks?: { lang: string; path: string; found: boolean; default?: boolean }[];
   drm?: { kid: string | null; has_key: boolean; scheme: string; systems: string[]; key_uri: string | null } | null;
   aes?: { key_uri: string; key_saved: boolean; key_in_hls: boolean; method: string } | null;
 };

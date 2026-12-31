@@ -83,7 +83,8 @@ function Detail({ d, reload, updatedAt, error }: { d: JobDetail; reload: () => v
             <ErrorCodeBadge code={job.error} />
             {settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />DRM</Badge>}
             {settings?.is_aes && !settings?.is_drm && <Badge tone="violet"><Icon name="lock" className="h-3 w-3" />AES-128</Badge>}
-            {(settings?.audio?.length ?? 0) > 0 && <Badge tone="blue">{settings!.audio!.length} audio · {settings!.audio!.map((a) => a.lang.toUpperCase()).join(", ")}</Badge>}
+            {(settings?.audio?.length ?? 0) > 1 && <Badge tone="blue">{settings!.audio!.length} audio · {settings!.audio!.map((a) => (a.lang || "orig").toUpperCase()).join(", ")}</Badge>}
+            {settings?.default_audio && <Badge tone="blue">Default audio · {langName(settings.default_audio_lang || settings.default_audio)}</Badge>}
             {(settings?.subtitle_tracks?.length ?? 0) > 0 && <Badge tone="green">{settings!.subtitle_tracks!.length} subtitle{settings!.subtitle_tracks!.length > 1 ? "s" : ""} · {settings!.subtitle_tracks!.map((t) => t.lang.toUpperCase()).join(", ")}</Badge>}
             {String(job.is_packing) === "1" && <Badge><Icon name="layers" className="h-3 w-3" />Repackage</Badge>}
             {job.archived && <Badge>Archived</Badge>}
@@ -252,24 +253,43 @@ function Protection({ s }: { s: NonNullable<JobDetail["settings"]> }) {
 function Tracks({ s }: { s: NonNullable<JobDetail["settings"]> }) {
   const audio = s.audio ?? [];
   const subs = s.subtitle_tracks ?? [];
+  const extra = audio.filter((a) => !a.source).length;
+  const def = audio.find((a) => a.default);
   return (
     <div className="grid gap-6 xl:grid-cols-2">
       <Card title="Audio tracks" padded={false}
-        description={audio.length ? `${audio.length} extra track${audio.length > 1 ? "s" : ""} (multi-audio)${s.default_audio ? ` · default ${langName(s.default_audio)}` : ""}` : "Source audio only"}>
-        {audio.length ? (
-          <table className="w-full text-left text-sm">
-            <thead className="bg-sunken/50"><tr className="border-b border-line"><th className="th pl-5">Language</th><th className="th">File</th><th className="th pr-5" /></tr></thead>
-            <tbody className="divide-y divide-line">
-              {audio.map((a) => (
-                <tr key={a.lang + a.path}>
-                  <td className="td whitespace-nowrap pl-5"><span className="font-medium text-ink">{langName(a.lang)}</span> <span className="font-mono text-xs text-ink-3">{a.lang}</span></td>
-                  <td className="td max-w-xs truncate font-mono text-xs text-ink-2" title={a.path}>{a.path}</td>
-                  <td className="td pr-5 text-right">{a.default && <Badge tone="blue">Default</Badge>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : <p className="px-5 py-4 text-sm text-ink-3">The HLS uses the audio inside the source video.</p>}
+        description={`${audio.length} track${audio.length === 1 ? "" : "s"} in the HLS${extra ? ` · ${extra} extra language file${extra > 1 ? "s" : ""} (multi-audio)` : ""}`}>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-line px-5 py-3 text-sm">
+          <span className="text-ink-3">Default audio</span>
+          {s.default_audio ? (
+            <span className="flex items-center gap-2">
+              <b className="font-semibold text-ink">{langName(s.default_audio_lang || s.default_audio)}</b>
+              <code className="font-mono text-xs text-ink-3">audioDefualt = {s.default_audio}</code>
+            </span>
+          ) : <span className="text-amber-600 dark:text-amber-400">Not set in the job JSON (audioDefualt): the player picks the first track</span>}
+        </div>
+        <table className="w-full text-left text-sm">
+          <thead className="bg-sunken/50"><tr className="border-b border-line"><th className="th pl-5">Language</th><th className="th">From</th><th className="th pr-5" /></tr></thead>
+          <tbody className="divide-y divide-line">
+            {audio.map((a, i) => (
+              <tr key={i} className={a.default ? "bg-brand/[0.04]" : ""}>
+                <td className="td whitespace-nowrap pl-5">
+                  {a.lang ? <><span className="font-medium text-ink">{langName(a.lang)}</span> <span className="font-mono text-xs text-ink-3">{a.lang}</span></>
+                    : <span className="font-medium text-ink">Original</span>}
+                </td>
+                <td className={`td max-w-xs truncate text-xs ${a.source ? "text-ink-3" : "font-mono text-ink-2"}`} title={a.path}>
+                  {a.source ? "Audio inside the video" : a.path}
+                </td>
+                <td className="td pr-5 text-right">{a.default && <Badge tone="blue">Default</Badge>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!def && s.default_audio && (
+          <p className="border-t border-line px-5 py-3 text-xs text-amber-600 dark:text-amber-400">
+            No track has the language &quot;{s.default_audio}&quot;, so none is marked default in the playlist.
+          </p>
+        )}
       </Card>
       <Card title="Subtitles" padded={false}
         description={subs.length ? `${subs.length} language${subs.length > 1 ? "s" : ""}${subs.length > 1 ? " (multi-subtitle)" : ""} · WebVTT in the HLS` : "None requested"}>
@@ -279,7 +299,10 @@ function Tracks({ s }: { s: NonNullable<JobDetail["settings"]> }) {
             <tbody className="divide-y divide-line">
               {subs.map((t) => (
                 <tr key={t.lang + t.path}>
-                  <td className="td whitespace-nowrap pl-5"><span className="font-medium text-ink">{langName(t.lang)}</span> <span className="font-mono text-xs text-ink-3">{t.lang}</span></td>
+                  <td className="td whitespace-nowrap pl-5">
+                    <span className="font-medium text-ink">{langName(t.lang)}</span> <span className="font-mono text-xs text-ink-3">{t.lang}</span>
+                    {t.default && <Badge tone="blue" className="ml-2">Default</Badge>}
+                  </td>
                   <td className="td max-w-xs truncate font-mono text-xs text-ink-2" title={t.path}>{t.path}</td>
                   <td className="td pr-5 text-right">{t.found ? <Badge tone="green">Found</Badge> : <Badge tone="amber">Missing</Badge>}</td>
                 </tr>

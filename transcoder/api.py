@@ -28,7 +28,7 @@ import db
 import diagnostics
 import jobqueue
 import media
-from job import job_json_path, load_raw
+from job import job_json_path, load_raw, normalize_language
 from statuses import Status
 
 import logging
@@ -114,6 +114,27 @@ def _flag(value) -> bool:
     return str(value if value is not None else "").strip().lower() in ("1", "true", "yes")
 
 
+def _audio_tracks(data: dict):
+    """Audio tracks as the HLS will list them, matching packaging.build_command: the extra language
+    files (audioPath), plus the audio inside the video, labelled with audioDefualt. The player's
+    default is the track whose language equals audioDefualt (--default_language)."""
+    from job import BLANK, normalize_language, parse_tracks
+    raw = data.get("audioDefualt")
+    if raw in BLANK:
+        raw = data.get("audioDefault") or data.get("default_audio")
+    default_audio = "" if raw in BLANK else str(raw).strip()
+    default_lang = normalize_language(default_audio) or default_audio.lower()
+    extra = parse_tracks(data.get("audioPath"))
+    tracks = [{"lang": c, "path": p, "source": False,
+               "default": bool(default_lang) and (normalize_language(c) or c.lower()) == default_lang}
+              for c, p in extra]
+    muxed_lang = normalize_language(default_audio)
+    tracks.append({"lang": muxed_lang or "", "path": "audio inside the video (highest-bitrate rendition)", "source": True,
+                   # alone, the muxed track is always the default; with extra tracks only if no extra track matched
+                   "default": (not extra and bool(muxed_lang)) or (bool(muxed_lang) and not any(t["default"] for t in tracks))})
+    return tracks, default_audio, default_lang
+
+
 def features(entryid: str) -> Optional[dict]:
     """What the job asks for, from its JSON: DRM, AES, audio / subtitle languages, repack, sprite.
     Cached per file modification time, so long lists don't re-read every JSON on each poll."""
@@ -134,12 +155,13 @@ def features(entryid: str) -> Optional[dict]:
         return None
     from job import parse_tracks
     audio = [code for code, _ in parse_tracks(data.get("audioPath"))]
+    _, default_audio, _ = _audio_tracks(data)
     subs = [code for code, _ in parse_tracks(data.get("srtPath"))]
     drm = _flag(data.get("is_drm"))
     out = {
         "drm": drm, "aes": _flag(data.get("is_aes")) and not drm,
         "audio": audio, "subtitles": subs,
-        "default_audio": str(data.get("audioDefualt") or "").strip() or None,
+        "default_audio": default_audio or None,
         "repack": _flag(data.get("is_packaging")) or _flag(data.get("repack")),
         "sprite": _flag(data.get("sprite_tag")),
         "name": str(data.get("name") or data.get("title") or "").strip(),
@@ -491,9 +513,9 @@ def _job_settings(entryid: str) -> Optional[dict]:
     from job import parse_tracks
     hls = (data.get("profile") or [{}])[0].get("hls", [])
     drm = data.get("drm") or {}
-    default_audio = str(data.get("audioDefualt") or "").strip()
-    audio = [{"lang": c, "path": p, "default": c == default_audio} for c, p in parse_tracks(data.get("audioPath"))]
-    subs = [{"lang": c, "path": p, "found": os.path.exists(p)} for c, p in parse_tracks(data.get("srtPath"))]
+    audio, default_audio, default_lang = _audio_tracks(data)
+    subs = [{"lang": c, "path": p, "found": os.path.exists(p), "default": normalize_language(c) == "en"}
+            for c, p in parse_tracks(data.get("srtPath"))]
     is_drm = _flag(data.get("is_drm"))
     is_aes = _flag(data.get("is_aes")) and not is_drm
     aes_info = None
@@ -516,7 +538,7 @@ def _job_settings(entryid: str) -> Optional[dict]:
         "is_drm": is_drm, "drm_kid": drm.get("kid"),     # never expose the key
         "is_aes": is_aes,
         "subtitles": data.get("srtPath"), "audio_tracks": data.get("audioPath"),
-        "default_audio": data.get("audioDefualt"), "sprite": str(data.get("sprite_tag", "")) == "1",
+        "default_audio": default_audio or None, "default_audio_lang": default_lang or None, "sprite": str(data.get("sprite_tag", "")) == "1",
         "renditions": [{k: h.get(k) for k in ("vbr", "abr", "width", "height", "vprofile", "vlevel")} for h in hls],
     }
 
