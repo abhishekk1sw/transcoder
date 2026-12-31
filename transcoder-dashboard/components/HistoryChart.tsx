@@ -26,6 +26,16 @@ export function HistoryChart({ days }: { days: HistoryDay[] }) {
 
   return (
     <div className="relative">
+      <div className="mb-2 flex h-6 items-center justify-end gap-4 text-xs" aria-live="polite">
+        {h ? (
+          <>
+            <span className="font-medium text-ink">{new Date(h.date + "T00:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}</span>
+            <span className="flex items-center gap-1.5 text-ink-2"><span className="h-2 w-2 rounded-sm bg-emerald-500" />Done <b className="tabular-nums text-ink">{h.done}</b></span>
+            <span className="flex items-center gap-1.5 text-ink-2"><span className="h-2 w-2 rounded-sm bg-rose-500" />Failed <b className="tabular-nums text-ink">{h.failed}</b></span>
+            <span className="text-ink-3">Video <span className="tabular-nums text-ink-2">{h.hours} h</span></span>
+          </>
+        ) : <span className="text-ink-3">Point at a day to see its numbers</span>}
+      </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Finished jobs per day">
         {ticks.map((t) => (
           <g key={t}>
@@ -36,7 +46,9 @@ export function HistoryChart({ days }: { days: HistoryDay[] }) {
         {days.map((d, i) => {
           const cx = PAD_L + slot * i + slot / 2;
           const x = cx - bw / 2;
-          const doneTop = y(d.done), failTop = y(d.done + d.failed);
+          const doneTop = y(d.done);
+          // a few failures on a busy day would be a hairline: keep the red segment at least 4px tall
+          const failTop = d.failed ? Math.min(y(d.done + d.failed), doneTop - (d.done ? 2 : 0) - 4) : doneTop;
           const showLabel = days.length <= 14 ? i % 2 === (days.length - 1) % 2 : i % Math.ceil(days.length / 7) === 0;
           return (
             <g key={d.date} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
@@ -45,7 +57,7 @@ export function HistoryChart({ days }: { days: HistoryDay[] }) {
               {d.done > 0 && !d.failed && <rect x={x} y={y(0) - Math.min(4, y(0) - doneTop)} width={bw} height={Math.min(4, y(0) - doneTop)} className="fill-emerald-500" />}
               {d.failed > 0 && (
                 <>
-                  <rect x={x} y={failTop} width={bw} height={Math.max(0, doneTop - failTop - (d.done ? 2 : 0))} rx={4} className="fill-rose-500" />
+                  <rect x={x} y={failTop} width={bw} height={Math.max(0, doneTop - failTop - (d.done ? 2 : 0))} rx={2} className="fill-rose-500" />
                   {d.done === 0 && <rect x={x} y={y(0) - Math.min(4, y(0) - failTop)} width={bw} height={Math.min(4, y(0) - failTop)} className="fill-rose-500" />}
                 </>
               )}
@@ -54,15 +66,6 @@ export function HistoryChart({ days }: { days: HistoryDay[] }) {
           );
         })}
       </svg>
-      {h && hover != null && (
-        <div className="pointer-events-none absolute top-0 z-10 w-44 -translate-x-1/2 rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-pop"
-          style={{ left: `${((PAD_L + slot * hover + slot / 2) / W) * 100}%` }}>
-          <div className="mb-1.5 font-medium text-ink">{new Date(h.date + "T00:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}</div>
-          <div className="flex justify-between text-ink-2"><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-emerald-500" />Done</span><b className="tabular-nums text-ink">{h.done}</b></div>
-          <div className="flex justify-between text-ink-2"><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-rose-500" />Failed</span><b className="tabular-nums text-ink">{h.failed}</b></div>
-          <div className="mt-1 flex justify-between border-t border-line pt-1 text-ink-3"><span>Video processed</span><span className="tabular-nums">{h.hours} h</span></div>
-        </div>
-      )}
     </div>
   );
 }
